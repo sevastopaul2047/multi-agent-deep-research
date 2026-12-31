@@ -1,0 +1,11 @@
+[project]
+name = "multi-agent-deep-research"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "smolagents[mcp]>=1.26.2,<2",
+    "huggingface-hub>=0.34,<2",
+    "pydantic>=2.10,<3",
+    "python-dotenv>=1,<2",
+    "mcp>=1.12,<2",
+]
