@@ -1,45 +1,42 @@
 # Adaptive deep research • requirements v1.0
 
-## Goal
-Turn a question into a reviewed plan, bounded evidence collection and a cited Markdown report. Prove this offline with simulated model conversations and MCP results, including partial and rejected runs. Deliver to `main` without making live research calls.
+**Baseline:** [`2dbb444`](https://github.com/sevastopaul2047/multi-agent-deep-research/commit/2dbb444). **Acceptance scope:** local, single-user, sequential execution. The [original implementation plan](https://github.com/sevastopaul2047/multi-agent-deep-research/blob/d1f1f5d/docs/requirements-v1.md) preceded code changes. This revision maps the same scope to delivered modules and offline tests.
 
-## Non-goals
-No parallel agents, queue, distributed cache, web UI/API, deployment, advanced tracing, financial guarantee, model benchmarks or automated truth scoring. Live integration belongs to the user.
+## Goal and boundary
 
-## Current state
-At `2dbb444` five offline tests pass. `research/pipeline.py` plans, validates a split, runs a single batch and numbers citations. `research/providers.py` filters MCP by name but forwards complex schemas to ToolCallingAgent. A mixed `developer` search category failed with -32602; fallback model calls and internal retries make budgets hard to enforce. `research/__main__.py` owns startup and one replaceable report.
+A user can review a proposed plan, let researchers investigate a bounded number of questions, and receive a sourced Markdown report. A coordinator can propose gap-filling work, but only Python can admit and execute it. Evidence must survive individual failures. No report may be published without validated findings and known citations.
 
-## Design
-```mermaid
-flowchart LR
- CLI --> Pipeline
- Pipeline --> Planner --> Review --> Splitter --> Batch
- Batch --> Researcher --> Tools[Validated Firecrawl + cache]
- Batch --> Coordinator
- Coordinator -->|new questions within limits| Batch
- Coordinator -->|finish or bounded stop| Synthesis
- Synthesis --> Output
- Runtime[Session limits + events] --> Pipeline
+The CLI owns interaction, environment configuration and local files. The [core API and architecture](architecture.md) define replaceable model, tool, review, event, cache and batch boundaries. Data flows from topic → plan → approval → validated split → sequential batches → coordinator → synthesis → session archive. Rejection, unavailable evidence or failed validation can stop this flow early.
+
+## Independently testable requirements
+
+| ID | Acceptance condition | Offline test file |
+| --- | --- | --- |
+| R1 · Firecrawl | Expose only `query` for search and `url` for scrape. Reject unsupported extras and credentialed/non-HTTP(S) URLs. Send fixed `limit` or `formats`. Never treat MCP errors, including `-32602`, as evidence. | `tests/test_firecrawl.py` |
+| R2 · Review and split | Validate nonblank plan text; support approval, edit and rejection without UI code in the pipeline. Rejection opens no MCP connection. Enforce unique nonblank questions and a bounded split correction. | `tests/test_pipeline.py`, `tests/test_session.py`, `tests/test_research.py` |
+| R3 · Coordination | Validate `finish` or `more` decisions. Preserve findings across rounds; suppress normalized duplicates and terminate duplicate-only or malformed proposals. | `tests/test_pipeline.py` |
+| R4 · Limits | Enforce initial and total questions, additional rounds, turns, model/tool attempts and elapsed time. Reserve synthesis capacity and cap API waits. Count retries, not cache hits, as outbound attempts. | `tests/test_pipeline.py`, `tests/test_session.py` |
+| R5 · Recovery | Retry known transient failures at most once, not authentication or validation failures. Track task errors. With sufficient evidence, attempt a marked partial report; otherwise return a failed result without a report. | `tests/test_pipeline.py`, `tests/test_firecrawl.py` |
+| R6 · Configuration | Support independent HF model/provider settings for all five roles with shared defaults. Keep secrets out of logs. | `tests/test_session.py` |
+| R7 · Observability and storage | Correlate session and task events; record stages, errors, retries, durations, usage when available and completion status. Preserve session archives and support a replaceable export. | `tests/test_session.py`, `tests/test_pipeline.py` |
+| R8 · Cache | Cache successful identical validated search and scrape requests in memory per session. Retry a later request after an earlier failure rather than replaying the failure. | `tests/test_session.py` |
+| R9 · Evidence | Require observed HTTP(S) sources, deduplicate URLs, reject missing or unknown citation numbers and append referenced URLs. URL presence alone does not establish accuracy. | `tests/test_research.py`, `tests/test_pipeline.py` |
+| R10 · Reproduction | Preserve all five original tests. Exercise the CLI, SDK serialization, MCP stdio, adaptive research, logs, report and failure isolation with deterministic substitutes. | `tests/test_session.py`, `tests/fixture_mcp.py`, full suite |
+
+## Delivery gates
+
+1. Commit the restricted Firecrawl boundary and simulated regression tests separately.
+2. Push a passing core checkpoint with review, orchestration, limits, retry policy and partial synthesis.
+3. Complete routing, session management, cache, documentation and full offline checks; verify the remote `main` commit matches the local commit.
+
+```sh
+uv sync --locked --python 3.12
+uv run --offline --locked python -m unittest discover -s tests -v
+uv run --offline --locked python -m research --help
 ```
-`research.pipeline` will expose a CLI-free async session accepting a topic, async model and tool adapters, approval callback, limits and event sink. Approval returns the plan, revised text or rejection. Persist task IDs, questions, findings or safe failure codes in memory across batches. Coordinator JSON is either finish or more with questions. Python controls deduplication, admission and stop conditions. Every external attempt checks monotonic time and call ceilings, protecting synthesis time and a final model call. Reject empty evidence, missing citations, invented source IDs and unobserved URLs. Mark interrupted or incomplete coverage explicitly. Session directories hold JSONL events and successful reports; an explicit output path receives a copy.
 
-## Decisions
-- Use an explicit sequential tool-call loop with Hugging Face chat and the MCP SDK instead of unmetered fallback calls. Validate provider-independent JSON with Pydantic. Reuse baseline helpers and keep original tests.
-- Review before splitting and opening MCP. Default to interactive review; require explicit noninteractive consent. Duplicate detection is textual, not semantic. One source-validated finding permits a partial synthesis.
-- Per-role HF model/provider overrides inherit shared defaults. Only transient faults get bounded retries. Do not log raw prompts, outputs, exceptions or credentials.
-- A future backend can substitute approval and output adapters. Bounded workers replace batch execution with atomic budget reservations. Persistent cache, tracing, quality evaluation and cost estimation extend the cache, event and result interfaces, not the coordinator.
+## Not covered by acceptance
 
-## Risks
-1. MCP and model payload differences: M1 simulates SDK objects and checks pinned npm schemas. Only live validation can establish service compatibility.
-2. Hidden dispatch, stalls or runaway rounds: M2 counts attempts before calls, caps researcher turns and deadlines, and tests exhaustion, rejection and failure.
-3. Leaks and lost results: M3 uses safe event fields, checks isolated sessions and tests a complete offline CLI path. URL presence cannot prove factual support.
+No paid inference or real Firecrawl calls are part of verification. The [user-run live check](../README.md#first-live-check-user-run-may-incur-charges) must establish credentials, model availability, tool calling and service behavior. No guaranteed monetary limit or factual-accuracy claim follows from offline tests.
 
-## Milestones
-Run from the repository root after `uv sync --locked --python 3.12`. Gate each step on `uv run --offline --locked python -m unittest discover -s tests -v`.
-
-1. **Firecrawl boundary** (depends on none). Add `research/firecrawl.py`, update `research/providers.py` and CLI wiring. In `tests/test_firecrawl.py` require only query or HTTP(S) URL input, fixed safe payloads, rejection before dispatch, bounded errors and observed sources. Done when these and baseline tests pass. Commit separately.
-2. **Working checkpoint** (depends on 1). Add `research/runtime.py`, `research/execution.py`, adapt `research/pipeline.py`, `research/providers.py` and `research/__main__.py`. In `tests/test_pipeline.py` check reviewed plans, structured gap decisions, preserved findings, duplicates, partial work, retry policy and every limit including synthesis reserve. Done when simulated sessions and `uv run --offline --locked python -m research --help` pass. Commit and push.
-3. **Session delivery** (depends on 2). Add `research/output.py`, session caching and role configuration, update `.env.example`, `.gitignore`, `README.md`, `docs/architecture.md` and this spec. `tests/test_session.py` verifies isolation, safe telemetry, token usage, overrides and simulated end-to-end execution. Done when the full offline suite and help pass and `git ls-remote origin refs/heads/main` matches `git rev-parse HEAD`.
-
-## Execution rules
-Commit versioned requirements before code. Make incremental commits, exclude credentials and generated session data. No live tools, inference or deployment. Stop for an irreversible or out-of-scope choice only. Leave a tested checkpoint if constrained.
+Parallel execution, distributed workers, multi-user services, persistent caching, advanced tracing, cross-provider cost accounting, benchmarking, automated quality evaluation, a web API/UI and deployment are deliberately excluded. See the [extension guide](architecture.md#extension-guide) for their integration points.
