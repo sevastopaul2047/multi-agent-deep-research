@@ -1,6 +1,7 @@
 """CLI-independent research lifecycle. Only Python admits and dispatches work."""
 
 import asyncio
+import json
 from collections.abc import Callable, MutableMapping
 from contextlib import AsyncExitStack
 from uuid import uuid4
@@ -19,10 +20,11 @@ from .contracts import (
 )
 from .execution import execute_batch
 from .planning import (
-    bounded_plan,
     decision_prompt,
+    distinct_questions,
     new_questions,
     plan_prompt,
+    review_plan,
     split_prompt,
     valid_edit,
 )
@@ -39,9 +41,9 @@ async def prepare(rt: Runtime, approve: Approve):
     count = min(rt.limits.initial_tasks, rt.limits.total_tasks)
     budget = rt.budget()
     draft = await rt.text("planner", plan_prompt(session.topic, budget, count))
-    plan = bounded_plan(draft, session.topic, budget, count)
-    if plan != draft:
-        rt.event("planner", "adjusted")
+    plan, adjustment = review_plan(draft, session.topic, budget, count)
+    if adjustment:
+        rt.event("planner", "adjusted", reason=adjustment)
     rt.event("approval", "requested")
     async with asyncio.timeout(rt.remaining()):
         approved = await approve(plan)
@@ -63,7 +65,7 @@ async def prepare(rt: Runtime, approve: Approve):
         prompt = split_prompt(session.topic, session.plan, count, rt.budget())
         prompt += "\nPrevious output failed validation. Use only the specified JSON."
         tasks = parse_json(Tasks, await rt.text("splitter", prompt))
-    return tasks.tasks[:count]
+    return distinct_questions([], tasks.tasks)[:count]
 
 
 async def collect(rt, tools, batch, questions):
@@ -86,7 +88,13 @@ async def collect(rt, tools, batch, questions):
             except ValidationError:
                 raise Stop("invalid_decision") from None
             rt.event("decision", decision.action, round=session.rounds)
+            session.gaps = decision.gaps
+            session.coverage = (
+                "limited" if decision.gaps or decision.action == "more" else decision.coverage
+            )
             if decision.action == "finish":
+                if session.coverage == "limited":
+                    raise Stop("coverage_gaps")
                 return
             if not remaining:
                 raise Stop("task_limit")
@@ -115,7 +123,12 @@ async def synthesize(rt):
             reason += " Unfinished tasks: " + ", ".join(failed) + "."
     if excerpts:
         reason += " Includes recovered web excerpts from unfinished research."
-    prompt, urls = synthesis_prompt(session.topic, findings, excerpts)
+    prompt, urls = synthesis_prompt(session.topic, findings, excerpts, session.metadata)
+    if session.gaps:
+        prompt += (
+            "\nAddress these unanswered questions as limitations, not evidence: "
+            + json.dumps(session.gaps)
+        )
     if excerpts:
         prompt += (
             "\nSome evidence consists of unreviewed verbatim web excerpts. "
@@ -127,10 +140,13 @@ async def synthesize(rt):
         prompt += f"\nExplain gaps without guessing. {reason}"
     text = await rt.text("synthesis", prompt)
     try:
-        session.report = cited_report(text, urls, reason)
+        session.report = cited_report(text, urls, reason, session.metadata)
     except ValueError:
         raise Stop("invalid_citations") from None
     session.status = "partial" if reason else "complete"
+    if reason:
+        session.coverage = "limited"
+    rt.event("coverage", session.coverage, gap_count=len(session.gaps))
 
 
 async def run_session(

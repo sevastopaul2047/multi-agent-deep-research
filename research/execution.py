@@ -5,7 +5,7 @@ from functools import partial
 from time import monotonic
 
 from .contracts import Task
-from .evidence import recover_excerpts
+from .evidence import recover_excerpts, source_details
 from .providers import research_question
 from .runtime import Runtime, Stop, error_code
 
@@ -36,6 +36,14 @@ async def execute_task(runtime: Runtime, send, task: Task):
             dispatch,
             runtime.limits.agent_steps,
             task.question,
+            prior_hosts=sorted(
+                {
+                    url.host
+                    for prior in runtime.session.tasks
+                    if prior.finding
+                    for url in prior.finding.sources
+                }
+            )[:12],
             budget=runtime.budget,
             observations=observations,
         )
@@ -72,3 +80,8 @@ async def execute_task(runtime: Runtime, send, task: Task):
             raise Stop(task.error) from None
     else:
         runtime.event("task", "completed", task_id=task.id, started=started)
+    finally:
+        findings = [task.finding] if task.finding else task.recovered
+        if findings:
+            for url, fields in source_details(observations, findings).items():
+                runtime.session.metadata.setdefault(url, {}).update(fields)

@@ -42,6 +42,8 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["finish", "more"]
     tasks: list[Text]
+    coverage: Literal["sufficient", "limited", "unassessed"] = "unassessed"
+    gaps: list[Text] = Field(default_factory=list, max_length=6)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -118,3 +120,6 @@ class Session:
     report: str | None = None
     model_calls: int = 0
     tool_calls: int = 0
+    coverage: str = "unassessed"
+    gaps: list[str] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
