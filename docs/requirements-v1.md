@@ -1,10 +1,10 @@
-# Adaptive deep research • requirements v1.0
+# Adaptive deep research • requirements v1.1
 
-**Baseline:** [`2dbb444`](https://github.com/sevastopaul2047/multi-agent-deep-research/commit/2dbb444). **Acceptance scope:** local, single-user, sequential execution. The [original implementation plan](https://github.com/sevastopaul2047/multi-agent-deep-research/blob/d1f1f5d/docs/requirements-v1.md) preceded code changes. This revision maps the same scope to delivered modules and offline tests.
+**Baseline:** [`2dbb444`](https://github.com/sevastopaul2047/multi-agent-deep-research/commit/2dbb444). **Acceptance scope:** local, single-user, sequential execution. The [original implementation plan](https://github.com/sevastopaul2047/multi-agent-deep-research/blob/d1f1f5d/docs/requirements-v1.md) preceded code changes. Revision 1.1 extends the [v1.0 implementation](https://github.com/sevastopaul2047/multi-agent-deep-research/tree/4f994f2) with the bounded-turn reliability requirements below.
 
 ## Goal and boundary
 
-A user can review a proposed plan, let researchers investigate a bounded number of questions, and receive a sourced Markdown report. A coordinator can propose gap-filling work, but only Python can admit and execute it. Evidence must survive individual failures. No report may be published without validated findings and known citations.
+A user can review a proposed plan, let researchers investigate a bounded number of questions, and receive a sourced Markdown report. A coordinator can propose gap-filling work, but only Python can admit and execute it. Evidence must survive individual failures. No report may be published without validated findings or independently attributed web excerpts, and the final citation check must pass.
 
 The CLI owns interaction, environment configuration and local files. The [core API and architecture](architecture.md) define replaceable model, tool, review, event, cache and batch boundaries. Data flows from topic → plan → approval → validated split → sequential batches → coordinator → synthesis → session archive. Rejection, unavailable evidence or failed validation can stop this flow early.
 
@@ -22,12 +22,22 @@ The CLI owns interaction, environment configuration and local files. The [core A
 | R8 · Cache | Cache successful identical validated search and scrape requests in memory per session. Retry a later request after an earlier failure rather than replaying the failure. | `tests/test_session.py` |
 | R9 · Evidence | Require observed HTTP(S) sources, deduplicate URLs, reject missing or unknown citation numbers and append referenced URLs. URL presence alone does not establish accuracy. | `tests/test_research.py`, `tests/test_pipeline.py` |
 | R10 · Reproduction | Preserve all five original tests. Exercise the CLI, SDK serialization, MCP stdio, adaptive research, logs, report and failure isolation with deterministic substitutes. | `tests/test_session.py`, `tests/fixture_mcp.py`, full suite |
+| R11 · Web-only planning | Give planner, splitter, coordinator and researchers live budget snapshots. Keep drafts short, scoped to public search and page reading, and replace overlong or unsupported drafts locally before approval. | `tests/test_reliability.py` |
+| R12 · Final answer | Protect a tool-free researcher turn inside the existing step, model and time ceilings, independently of synthesis. Do not dispatch tools on this turn even if requested. | `tests/test_reliability.py`, `tests/test_responses.py` |
+| R13 · Evidence salvage | On bounded failures preserve only attributable excerpts from successful observations. Reject unobserved sources and missing/unknown report citations. Never turn a failed answer, title alone or disconnected URL and text into evidence. Mark recovered reports partial. | `tests/test_reliability.py` |
+| R14 · Output control | Allow shared and per-role output limits plus a CLI ceiling. Suppress reasoning, reject incomplete answers, keep valid tool calls and report usage without private content. | `tests/test_responses.py` |
+| R15 · Progress | Print stage, task and attempt counts during work without exposing payloads; distinguish finalization, recovery and terminal outcomes. | `tests/test_responses.py`, `tests/test_reliability.py` |
+
+## Canopy incident acceptance case
+
+Use one initial and total question, no expansion, four agent turns, eight model calls, three tool calls, 420 seconds overall and a 90-second per-call timeout. Reproduce planning, human approval, splitting, a search and two scrapes. Simulate a fourth researcher response requesting another tool even though no schema is sent. Assert that there is **no fourth web dispatch**, no extra researcher turn, and that attributed excerpts can reach a seventh model call for cited partial synthesis. Separately accept a valid fourth-turn answer, fail closed without evidence, and reject invented citations. Use deterministic local substitutes only. The original 33 tests, including Windows environment isolation, remain unchanged.
 
 ## Delivery gates
 
 1. Commit the restricted Firecrawl boundary and simulated regression tests separately.
 2. Push a passing core checkpoint with review, orchestration, limits, retry policy and partial synthesis.
-3. Complete routing, session management, cache, documentation and full offline checks; verify the remote `main` commit matches the local commit.
+3. Complete routing, session management, cache and documentation.
+4. Replay the canopy failure and run the full offline suite and CLI checks. Verify the remote `main` commit matches the local commit.
 
 ```sh
 uv sync --locked --python 3.12
