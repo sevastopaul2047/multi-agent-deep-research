@@ -100,6 +100,7 @@ async def run_session(
     limits=Limits(),
     emit=lambda event: None,
     session_id=None,
+    cache=None,
     batch=execute_batch,
 ) -> Session:
     """Run one session. Inject async model, tool context factory and plan reviewer.
@@ -108,7 +109,7 @@ async def run_session(
     represented by status/reason; cancellation still propagates to the caller.
     """
     session = Session(session_id or uuid4().hex, topic.strip())
-    rt = Runtime(session, limits, model, emit)
+    rt = Runtime(session, limits, model, emit, cache)
     rt.event("session", "started")
     try:
         questions = await prepare(rt, approve)

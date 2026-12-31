@@ -13,8 +13,9 @@ from dotenv import load_dotenv
 from pydantic import ValidationError
 
 from .firecrawl import firecrawl
+from .output import SessionFiles
 from .pipeline import run_session
-from .providers import hf_model
+from .providers import hf_model, model_targets
 from .runtime import Limits
 
 
@@ -60,6 +61,7 @@ async def auto_approve(plan):
 
 def arguments(argv):
     parser = argparse.ArgumentParser(
+        prog="python -m research",
         description="Research a topic and save a cited report.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -70,6 +72,7 @@ def arguments(argv):
     parser.add_argument(
         "--output", type=Path, default=Path("research_result.md"), help="Report path"
     )
+    parser.add_argument("--runs-dir", type=Path, default=Path("runs"), help="Session archive root")
     defaults = Limits()
     parser.add_argument(
         "--max-subtasks", type=int, default=defaults.initial_tasks, help="Initial questions"
@@ -125,34 +128,62 @@ def arguments(argv):
     ]
     if missing:
         parser.error("Set " + ", ".join(missing))
-    return args, limits
+    try:
+        targets = model_targets(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args, limits, targets
+
+
+HINTS = {
+    "authentication": "Check the credentials and service permissions.",
+    "missing_executable": "Install Node.js 22.18+ with npm and npx on PATH.",
+    "invalid_request": "Check the selected model, tool support and request schema.",
+    "no_evidence": "No task produced a source-validated finding. Review task errors.",
+    "invalid_citations": "The report contained missing or unknown source numbers.",
+    "timeout": "A request or plan review timed out.",
+    "time_limit": "The session reached its time limit.",
+    "empty_response": "The model returned no usable text.",
+}
 
 
 def main(argv=None):
-    args, limits = arguments(argv)
-    model = hf_model(
-        os.environ["HF_TOKEN"].strip(),
-        os.environ["HF_MODEL_ID"].strip(),
-        os.getenv("HF_PROVIDER", "").strip() or "auto",
-        limits.call_timeout,
-    )
+    args, limits, targets = arguments(argv)
+    model = hf_model(os.environ["HF_TOKEN"].strip(), targets, limits.call_timeout)
     tools = partial(firecrawl, os.environ["FIRECRAWL_API_KEY"].strip(), limits.call_timeout)
-    result = asyncio.run(
-        run_session(args.topic, model, tools, auto_approve if args.yes else approve, limits=limits)
-    )
-    if result.status == "rejected":
-        print("Plan rejected. No research tools used.")
+    try:
+        files = SessionFiles(args.runs_dir)
+        print(f"Session: {files.directory}")
+        result = asyncio.run(
+            run_session(
+                args.topic,
+                model,
+                tools,
+                auto_approve if args.yes else approve,
+                limits=limits,
+                session_id=files.id,
+                emit=files.record,
+            )
+        )
+        if result.status == "rejected":
+            print("Plan rejected. No research tools used.")
+            return 0
+        for task in result.tasks:
+            if task.error:
+                print(f"{task.id} failed: {task.error}", file=sys.stderr)
+        if not result.report:
+            hint = HINTS.get(result.reason, "Review the session events for the failing stage.")
+            print(f"Research failed: {result.reason}. {hint}", file=sys.stderr)
+            return 1
+        files.save(result.report, args.output)
+        print(f"Saved {result.status} report to {files.report} and {args.output}")
         return 0
-    for task in result.tasks:
-        if task.error:
-            print(f"{task.id} failed: {task.error}", file=sys.stderr)
-    if not result.report:
-        print(f"Research failed: {result.reason}", file=sys.stderr)
+    except OSError as exc:
+        print(f"Unable to write session files or export: {exc.strerror}", file=sys.stderr)
         return 1
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(result.report, encoding="utf-8")
-    print(f"Saved {result.status} report to {args.output}")
-    return 0
+    except KeyboardInterrupt:
+        print("Research interrupted.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

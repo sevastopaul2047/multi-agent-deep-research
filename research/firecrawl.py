@@ -77,16 +77,20 @@ async def fetch(session: ClientSession, name: str, payload: dict) -> str:
     return text
 
 
-@asynccontextmanager
-async def firecrawl(api_key: str, timeout: float = 45):
+def server_parameters(api_key: str):
     command = shutil.which("npx")
     if not command:
         raise FileNotFoundError("Install Node.js with npm and npx to use Firecrawl")
-    server = StdioServerParameters(
+    return StdioServerParameters(
         command=command,
         args=["-y", "firecrawl-mcp@3.47.0"],
         env={"FIRECRAWL_API_KEY": api_key},
     )
+
+
+@asynccontextmanager
+async def firecrawl(api_key: str, timeout: float = 45):
+    server = server_parameters(api_key)
     # Never forward arbitrary server diagnostics (which can include credentials).
     with open(os.devnull, "w") as sink:
         async with stdio_client(server, errlog=sink) as streams:

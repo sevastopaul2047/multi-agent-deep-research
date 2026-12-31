@@ -23,9 +23,7 @@ async def execute_batch(runtime: Runtime, send, questions: list[str]):
             return await runtime.chat("researcher", messages, schemas, task.id)
 
         async def dispatch(name, payload):
-            return await runtime.invoke(
-                name, lambda: send(name, payload), task_id=task.id, tool=True
-            )
+            return await runtime.tool(send, name, payload, task.id)
 
         try:
             task.finding = await research_question(

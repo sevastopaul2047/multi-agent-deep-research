@@ -79,16 +79,43 @@ def investigate(model, tools, steps: int, question: str) -> Finding:
     return asyncio.run(research_question(chat, send, steps, question))
 
 
-def hf_model(token: str, model_id: str, provider: str, timeout: float):
-    # Route by suffix to avoid blocking provider discovery in the async client.
-    target = model_id if provider == "auto" else f"{model_id}:{provider}"
+ROLES = ("planner", "splitter", "coordinator", "researcher", "synthesis")
 
+
+def model_targets(env) -> dict[str, str]:
+    """Resolve independent model/provider overrides without retaining credentials."""
+    targets = {}
+    for role in ROLES:
+        prefix = f"HF_{role.upper()}_"
+        model = env.get(prefix + "MODEL_ID", "").strip() or env["HF_MODEL_ID"].strip()
+        provider = (
+            env.get(prefix + "PROVIDER", "").strip() or env.get("HF_PROVIDER", "").strip() or "auto"
+        )
+        if (
+            not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)?", model)
+            or not re.fullmatch(r"[\w-]+", provider)
+            or any(
+                env.get(k, "").strip() in (model, provider)
+                for k in ("HF_TOKEN", "FIRECRAWL_API_KEY")
+            )
+        ):
+            raise ValueError(
+                f"Invalid {role} model ID or provider; use a Hub ID and a separate provider name"
+            )
+        # Route by suffix to avoid blocking provider discovery in the async client.
+        targets[role] = model if provider == "auto" else f"{model}:{provider}"
+    return targets
+
+
+def hf_model(token: str, targets: dict[str, str], timeout: float):
     async def complete(role, messages, tools):
+        target = targets[role]
         async with AsyncInferenceClient(
             target, provider="auto", token=token, timeout=timeout
         ) as client:
             output = await client.chat_completion(messages=messages, tools=tools)
         answer = reply(output.choices[0].message)
+        answer.model = target
         if output.usage:
             answer.input_tokens = output.usage.prompt_tokens
             answer.output_tokens = output.usage.completion_tokens

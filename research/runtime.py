@@ -1,6 +1,8 @@
 """One dispatch boundary for accounting, timeout, retry and telemetry."""
 
 import asyncio
+import json
+from collections.abc import MutableMapping
 from datetime import datetime, timezone
 from time import monotonic
 
@@ -53,9 +55,12 @@ def error_code(exc: Exception) -> str:
 
 
 class Runtime:
-    def __init__(self, session: Session, limits: Limits, model, emit):
+    def __init__(
+        self, session: Session, limits: Limits, model, emit, cache: MutableMapping[str, str] | None
+    ):
         self.session = session
         self.limits = limits
+        self.cache = {} if cache is None else cache
         self.model = model
         self.emit = emit
         self.started = monotonic()
@@ -117,9 +122,26 @@ class Runtime:
                 await asyncio.sleep(min(0.25, self.remaining(final)))
                 continue
             if isinstance(value, Reply):
-                fields.update(input_tokens=value.input_tokens, output_tokens=value.output_tokens)
+                fields.update(
+                    input_tokens=value.input_tokens,
+                    output_tokens=value.output_tokens,
+                    model=value.model,
+                )
             self.event(stage, "completed", **fields)
             return value
+
+    async def tool(self, send, name, payload, task_id):
+        # Only validated, canonical wire arguments reach this boundary.
+        key = json.dumps([name, payload], sort_keys=True)
+        self.remaining()
+        if key in self.cache:
+            self.event(name, "cache_hit", task_id=task_id)
+            return self.cache[key]
+        result = await self.invoke(name, lambda: send(name, payload), task_id=task_id, tool=True)
+        if not isinstance(result, str) or not result.strip():
+            raise Stop("empty_tool_result")
+        self.cache[key] = result
+        return result
 
     async def chat(self, role, messages, tools=None, task_id=None) -> Reply:
         return await self.invoke(role, lambda: self.model(role, messages, tools), task_id=task_id)

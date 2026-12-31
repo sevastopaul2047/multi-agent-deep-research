@@ -73,6 +73,7 @@ class Reply:
     calls: list[Call] = field(default_factory=list)
     input_tokens: int | None = None
     output_tokens: int | None = None
+    model: str | None = None
 
 
 @dataclass
