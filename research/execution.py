@@ -1,9 +1,11 @@
 """Sequential task executor. A batch is the future bounded-worker boundary."""
 
+import asyncio
 from functools import partial
 from time import monotonic
 
 from .contracts import Task
+from .evidence import recover_excerpts
 from .providers import research_question
 from .runtime import Runtime, Stop, error_code
 
@@ -25,12 +27,42 @@ async def execute_task(runtime: Runtime, send, task: Task):
     runtime.event("task", "started", task_id=task.id, round=runtime.session.rounds)
     chat = partial(runtime.chat, "researcher", task_id=task.id)
     dispatch = partial(runtime.tool, send, task_id=task.id)
+    observations = []
     try:
         task.finding = await research_question(
-            chat, dispatch, runtime.limits.agent_steps, task.question
+            chat,
+            dispatch,
+            runtime.limits.agent_steps,
+            task.question,
+            budget=runtime.budget,
+            observations=observations,
         )
-    except (Stop, ValueError, TypeError, KeyError) as exc:
-        task.error = error_code(exc)
+    except (Stop, ValueError, TypeError, KeyError, asyncio.CancelledError) as exc:
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        code = "time_limit" if cancelled else error_code(exc)
+        if code in {
+            "time_limit",
+            "tool_limit",
+            "model_limit",
+            "step_limit",
+            "final_tool_request",
+            "timeout",
+            "output_limit",
+            "reasoning_only",
+        }:
+            task.recovered = recover_excerpts(observations)
+            if task.recovered:
+                runtime.event(
+                    "task",
+                    "recovered",
+                    task_id=task.id,
+                    error=code,
+                    excerpts=len(task.recovered),
+                    started=started,
+                )
+        if cancelled:
+            raise
+        task.error = code
         runtime.event("task", "failed", task_id=task.id, error=task.error, started=started)
         if task.error in {"model_limit", "tool_limit", "time_limit", "authentication"}:
             raise Stop(task.error) from None

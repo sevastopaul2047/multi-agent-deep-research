@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import MutableMapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
 
@@ -23,6 +24,32 @@ class Limits(BaseModel):
     tool_calls: PositiveInt = 20
     seconds: PositiveFloat = 600.0
     call_timeout: PositiveFloat = 45.0
+
+
+@dataclass(frozen=True)
+class Budget:
+    """A prompt snapshot, never an authorization to dispatch."""
+
+    models: int  # excludes the protected synthesis call
+    tools: int
+    seconds: float  # excludes the synthesis window
+    steps: int
+    tasks: int
+    rounds: int
+    answer_window: float
+
+    def describe(self) -> str:
+        return (
+            f"Remaining budget before synthesis: {self.models} model calls, "
+            f"{self.tools} web tool calls, {self.seconds:.1f} seconds of work; "
+            f"{self.tasks} unstarted tasks, {self.rounds} additional rounds. "
+            f"Each researcher has at most {self.steps} turns including its final answer."
+        )
+
+    def tool_turns(self, turns_left: int) -> int:
+        if self.seconds <= self.answer_window:
+            return 0
+        return max(0, min(self.tools, turns_left - 1, self.models - 1))
 
 
 class Stop(Exception):
@@ -67,6 +94,20 @@ class Runtime:
         self.deadline = self.started + limits.seconds
         self.work_deadline = self.deadline - min(limits.call_timeout, limits.seconds / 4)
 
+        self.answer_window = min(limits.call_timeout, (self.work_deadline - self.started) / 4)
+
+    def budget(self) -> Budget:
+        limits, session = self.limits, self.session
+        return Budget(
+            max(0, limits.model_calls - session.model_calls - 1),
+            limits.tool_calls - session.tool_calls,
+            max(0, self.work_deadline - monotonic()),
+            limits.agent_steps,
+            limits.total_tasks - len(session.tasks),
+            limits.additional_rounds - session.rounds,
+            self.answer_window,
+        )
+
     def event(self, stage, status, *, task_id=None, started=None, **fields):
         duration = monotonic() - (started if started is not None else self.started)
         self.emit(
@@ -95,12 +136,21 @@ class Runtime:
         if self.session.tool_calls + tools > self.limits.tool_calls:
             raise Stop("tool_limit")
 
-    async def invoke(self, stage, operation, *, task_id=None, tool=False):
+    async def invoke(self, stage, operation, *, task_id=None, tool=False, keep_answer=False):
         final = stage == "synthesis"
         kind = "tool" if tool else "model"
+        required = int(not tool) + int(keep_answer)
+
+        def available():
+            self.check(models=required, tools=int(tool), final=final)
+            window = self.remaining(final) - (self.answer_window if keep_answer else 0)
+            if window <= 0:
+                self.session.reason = "time_limit"
+                raise Stop("time_limit")
+            return window
+
         for attempt in (1, 2):
-            self.check(models=int(not tool), tools=int(tool), final=final)
-            timeout = min(self.remaining(final), self.limits.call_timeout)
+            timeout = min(available(), self.limits.call_timeout)
             if tool:
                 self.session.tool_calls += 1
             else:
@@ -117,9 +167,9 @@ class Runtime:
                 self.event(stage, "error", error=code, **fields)
                 if not retry:
                     raise Stop(code) from None
-                self.check(models=int(not tool), tools=int(tool), final=final)
+                delay = min(0.25, available())
                 self.event(stage, "retry", error=code, **fields)
-                await asyncio.sleep(min(0.25, self.remaining(final)))
+                await asyncio.sleep(delay)
                 continue
             if isinstance(value, Reply):
                 fields.update(
@@ -137,14 +187,23 @@ class Runtime:
         if key in self.cache:
             self.event(name, "cache_hit", task_id=task_id)
             return self.cache[key]
-        result = await self.invoke(name, lambda: send(name, payload), task_id=task_id, tool=True)
+        result = await self.invoke(
+            name, lambda: send(name, payload), task_id=task_id, tool=True, keep_answer=True
+        )
         if not isinstance(result, str) or not result.strip():
             raise Stop("empty_tool_result")
         self.cache[key] = result
         return result
 
     async def chat(self, role, messages, tools=None, task_id=None) -> Reply:
-        return await self.invoke(role, lambda: self.model(role, messages, tools), task_id=task_id)
+        if role == "researcher" and tools is None:
+            self.event(role, "final_turn", task_id=task_id)
+        return await self.invoke(
+            role,
+            lambda: self.model(role, messages, tools),
+            task_id=task_id,
+            keep_answer=role == "researcher" and tools is not None,
+        )
 
     async def text(self, role, prompt) -> str:
         answer = await self.chat(role, [{"role": "user", "content": prompt}])
