@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import os
 from functools import partial
 from pathlib import Path
@@ -30,13 +31,20 @@ def main():
     if missing:
         parser.error("Set " + ", ".join(missing))
 
-    from .providers import firecrawl, generate, investigate, model_from_env
+    from .firecrawl import firecrawl
+    from .providers import generate, model_from_env, reply, research_question
 
     model = model_from_env()
-    with firecrawl(os.environ["FIRECRAWL_API_KEY"].strip()) as tools:
-        report = run(args.topic, partial(generate, model),
-                     partial(investigate, model, tools, args.max_agent_steps),
-                     args.max_subtasks)
+
+    async def chat(messages, tools):
+        return reply(model.generate(messages, tools=tools))
+
+    async def research(question):
+        async with firecrawl(os.environ["FIRECRAWL_API_KEY"].strip()) as send:
+            return await research_question(chat, send, args.max_agent_steps, question)
+
+    report = run(args.topic, partial(generate, model),
+                 lambda q: asyncio.run(research(q)), args.max_subtasks)
     args.output.write_text(report, encoding="utf-8")
     print(f"Saved {args.output}")
 
