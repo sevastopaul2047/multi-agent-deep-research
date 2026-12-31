@@ -5,6 +5,7 @@ import json
 import re
 
 from huggingface_hub import AsyncInferenceClient
+from pydantic import ValidationError
 
 from .contracts import Call, Finding, Reply
 from .evidence import verified_finding
@@ -14,7 +15,14 @@ from .runtime import Stop
 
 def reply(message) -> Reply:
     calls = [Call(c.function.name, c.function.arguments, c.id) for c in message.tool_calls or []]
-    return Reply(message.content or "", calls)
+    answer = Reply(message.content or "", calls)
+    if (
+        not answer.text.strip()
+        and not calls
+        and (getattr(message, "reasoning", None) or getattr(message, "reasoning_content", None))
+    ):
+        answer.reasoning_only = True
+    return answer
 
 
 async def research_question(
@@ -44,7 +52,12 @@ Use only exact URLs from successful results. Never guess if evidence is missing.
         try:
             answer = await chat(messages, SCHEMAS if slots else None)
             if not answer.calls:
-                return verified_finding(answer.text, observations)
+                try:
+                    return verified_finding(answer.text, observations)
+                except ValidationError:
+                    if not slots:
+                        raise Stop("invalid_final_response") from None
+                    raise
             if not slots and (len(answer.calls) != 1 or answer.calls[0].name != "final_answer"):
                 raise Stop("final_tool_request")
             if len(answer.calls) != 1:
@@ -118,14 +131,43 @@ def model_targets(env) -> dict[str, str]:
     return targets
 
 
-def hf_model(token: str, targets: dict[str, str], timeout: float):
+def output_limits(env, ceiling: int | None = None) -> dict[str, int]:
+    """Provider request caps, including any tokens the provider spends on reasoning."""
+
+    def positive(key, fallback):
+        try:
+            value = int(env.get(key, "").strip() or fallback)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        raise ValueError(f"{key} must be a positive integer")
+
+    if ceiling is not None and ceiling < 1:
+        raise ValueError("--max-output-tokens must be a positive integer")
+    default = positive("HF_MAX_TOKENS", 4096)
+    limits = {}
+    for role in ROLES:
+        value = positive(f"HF_{role.upper()}_MAX_TOKENS", default)
+        limits[role] = min(value, ceiling) if ceiling is not None else value
+    return limits
+
+
+def hf_model(token: str, targets: dict[str, str], timeout: float, token_limits=None):
+    caps = token_limits if token_limits is not None else output_limits({})
+
     async def complete(role, messages, tools):
         target = targets[role]
         async with AsyncInferenceClient(
             target, provider="auto", token=token, timeout=timeout
         ) as client:
-            output = await client.chat_completion(messages=messages, tools=tools)
-        answer = reply(output.choices[0].message)
+            output = await client.chat_completion(
+                messages=messages, tools=tools, max_tokens=caps[role]
+            )
+        choice = output.choices[0]
+        answer = reply(choice.message)
+        answer.finish_reason = choice.finish_reason
+        answer.max_tokens = caps[role]
         answer.model = target
         if output.usage:
             answer.input_tokens = output.usage.prompt_tokens

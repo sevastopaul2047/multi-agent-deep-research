@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from .firecrawl import firecrawl
 from .output import SessionFiles
 from .pipeline import run_session
-from .providers import hf_model, model_targets
+from .providers import hf_model, model_targets, output_limits
 from .runtime import Limits
 
 
@@ -104,6 +104,11 @@ def arguments(argv):
     parser.add_argument(
         "--call-timeout", type=float, default=defaults.call_timeout, help="Seconds per API attempt"
     )
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        help="Upper bound on generated tokens per model request across roles",
+    )
     args = parser.parse_args(argv)
     if not args.topic:
         parser.error("topic cannot be blank")
@@ -130,9 +135,10 @@ def arguments(argv):
         parser.error("Set " + ", ".join(missing))
     try:
         targets = model_targets(os.environ)
+        caps = output_limits(os.environ, args.max_output_tokens)
     except ValueError as exc:
         parser.error(str(exc))
-    return args, limits, targets
+    return args, limits, targets, caps
 
 
 HINTS = {
@@ -144,16 +150,68 @@ HINTS = {
     "timeout": "A request or plan review timed out.",
     "time_limit": "The session reached its time limit.",
     "empty_response": "The model returned no usable text.",
+    "reasoning_only": "No final answer followed reasoning. Raise the role token limit or choose an instruct model.",
+    "output_limit": "The response was truncated. Check the role token limit and --max-output-tokens.",
+    "final_tool_request": "The model requested a tool instead of returning its final answer.",
 }
 
 
+def progress(event: dict, limits: Limits):
+    """Render safe stage metadata immediately. Never print prompts or provider bodies."""
+    stage, status = event["stage"], event["status"]
+    task = event.get("task_id")
+    label = f"{task} " if task else ""
+    names = {
+        "planner": "Planning web research",
+        "splitter": "Splitting approved plan",
+        "mcp": "Connecting to Firecrawl",
+        "task": "Research task",
+        "researcher": "Researcher",
+        "coordinator": "Checking evidence gaps",
+        "firecrawl_search": "Searching the web",
+        "firecrawl_scrape": "Reading a page",
+        "synthesis": "Writing cited report",
+        "session": "Session",
+    }
+    if status == "final_turn":
+        message = "Final researcher turn (tools disabled)"
+    elif status == "recovered":
+        message = f"Recovered {event['excerpts']} source-linked excerpts"
+    elif status == "adjusted":
+        message = "Adjusted plan to the available web budget"
+    elif stage == "decision":
+        message = "Coordinator: " + ("request more research" if status == "more" else "finish")
+    elif status in ("error", "failed", "stopped", "retry"):
+        message = f"{stage} {status}: {event.get('error')}"
+    elif status == "cache_hit":
+        message = f"{stage}: cache hit"
+    elif stage in names and status == "started":
+        message = names[stage]
+    elif stage == "task" and status == "completed":
+        message = "Finding validated"
+    elif stage == "session":
+        message = f"Session {status} in {event['duration_ms'] / 1000:.1f}s"
+    else:
+        return
+    counts = (
+        f"models {event['model_calls']}/{limits.model_calls}, "
+        f"tools {event['tool_calls']}/{limits.tool_calls}"
+    )
+    print(f"[{counts}] {label}{message}", file=sys.stderr, flush=True)
+
+
 def main(argv=None):
-    args, limits, targets = arguments(argv)
-    model = hf_model(os.environ["HF_TOKEN"].strip(), targets, limits.call_timeout)
+    args, limits, targets, caps = arguments(argv)
+    model = hf_model(os.environ["HF_TOKEN"].strip(), targets, limits.call_timeout, caps)
     tools = partial(firecrawl, os.environ["FIRECRAWL_API_KEY"].strip(), limits.call_timeout)
     try:
         files = SessionFiles(args.runs_dir)
-        print(f"Session: {files.directory}")
+        print(f"Session: {files.directory}", flush=True)
+
+        def emit(event):
+            files.record(event)
+            progress(event, limits)
+
         result = asyncio.run(
             run_session(
                 args.topic,
@@ -162,15 +220,12 @@ def main(argv=None):
                 auto_approve if args.yes else approve,
                 limits=limits,
                 session_id=files.id,
-                emit=files.record,
+                emit=emit,
             )
         )
         if result.status == "rejected":
             print("Plan rejected. No research tools used.")
             return 0
-        for task in result.tasks:
-            if task.error:
-                print(f"{task.id} failed: {task.error}", file=sys.stderr)
         if not result.report:
             hint = HINTS.get(result.reason, "Review the session events for the failing stage.")
             print(f"Research failed: {result.reason}. {hint}", file=sys.stderr)

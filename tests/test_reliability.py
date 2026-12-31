@@ -158,3 +158,209 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "partial")
         self.assertIn(A, result.report)
         self.assertEqual(self.send.await_count, 2)
+
+    async def test_proportional_web_plan_and_remaining_budgets(self):
+        for draft in [
+            "Contact city officials by phone, conduct surveys and file FOIA requests.",
+            "Search 50 cities over 11 weeks. " * 50,
+        ]:
+            result = await self.simulate(
+                [Reply(draft), SPLIT, SEARCH, SCRAPE_A, SCRAPE_B, FINDING, REPORT]
+            )
+            self.assertEqual(result.status, "complete")
+            self.assertLess(len(result.plan.split()), 65)
+            self.assertIn("search", result.plan.lower())
+            self.assertIn("2", result.plan)
+            self.assertNotIn("phone", result.plan)
+            self.assertNotIn("weeks", result.plan)
+            self.approve.assert_awaited_once_with(result.plan)
+            for call in self.model.await_args_list[:2]:
+                content = call.args[1][0]["content"]
+                self.assertIn("3 web tool calls", content)
+                self.assertIn("public web", content)
+                self.assertIn("1 initial", content)
+            for left, turn in zip([3, 2, 1, 0], self.turns, strict=True):
+                self.assertIn(f"{left} more tool calls", turn[1][0]["content"])
+
+    async def test_coordinator_sees_consumption_and_remaining_capacity(self):
+        result = await self.simulate(
+            [PLAN, SPLIT, SEARCH, FINDING, Reply('{"action":"finish","tasks":[]}'), REPORT],
+            total_tasks=3,
+            additional_rounds=1,
+        )
+        self.assertEqual(result.status, "complete")
+        decision = self.model.await_args_list[-2].args[1][0]["content"]
+        self.assertIn("2 web tool calls", decision)
+        self.assertIn("3 model calls", decision)
+        self.assertIn("up to 1 new", decision)
+        self.assertIn("public web", decision)
+
+    async def test_retry_cannot_take_last_researcher_call(self):
+        result = await self.simulate(
+            [PLAN, SPLIT, SEARCH, TimeoutError(), FINDING, REPORT], model_calls=6
+        )
+        self.assertIsNone(self.turns[-1][2])
+        self.assertEqual(result.model_calls, 6)
+        self.assertIn(A, result.report)
+
+    async def test_malformed_or_truncated_final_output_never_becomes_evidence(self):
+        for bad in [
+            Reply("guessed answer"),
+            Reply("guessed answer", finish_reason="length"),
+            Reply("<think>guessed answer</think>"),
+        ]:
+            result = await self.simulate([PLAN, SPLIT, SEARCH, bad, REPORT], tool_calls=1)
+            self.assertEqual(result.status, "partial")
+            self.assertIsNone(result.tasks[0].finding)
+            self.assertNotIn("guessed answer", self.model.await_args.args[1][0]["content"])
+            self.assertIn(A, result.report)
+
+    async def test_recovered_excerpts_cannot_bypass_synthesis_token_limit(self):
+        result = await self.simulate(
+            [PLAN, SPLIT, SEARCH, EXTRA, Reply("truncated [1]", finish_reason="length")],
+            tool_calls=1,
+        )
+        self.assertEqual(result.reason, "output_limit")
+        self.assertIsNone(result.report)
+
+
+class CLIReplay(unittest.TestCase):
+    def test_canopy_command_profile_and_tool_free_final_request(self):
+        # Exercise the real CLI and HF request serialization without contacting a service.
+        import io
+        import os
+        from contextlib import redirect_stderr, redirect_stdout
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import httpx
+
+        from research.__main__ import main
+
+        model_id = "Qwen/Qwen3-235B-A22B-Instruct-2507"
+        env = {
+            "HF_TOKEN": "hf_" + "offline",
+            "FIRECRAWL_API_KEY": "fixture",
+            "HF_MODEL_ID": model_id,
+            "HF_PROVIDER": "deepinfra",
+            "HF_PLANNER_MODEL_ID": "moonshotai/Kimi-K2.6",
+            "HF_COORDINATOR_MODEL_ID": "moonshotai/Kimi-K2.6",
+            "HF_SPLITTER_MODEL_ID": model_id,
+            "HF_RESEARCHER_MODEL_ID": model_id,
+            "HF_SYNTHESIS_MODEL_ID": model_id,
+            "HF_PLANNER_MAX_TOKENS": "3072",
+        }
+        requests = []
+        replies = iter(
+            [
+                Reply("Interview city officials over 11 weeks."),
+                SPLIT,
+                SEARCH,
+                SCRAPE_A,
+                SCRAPE_B,
+                EXTRA,
+                REPORT,
+            ]
+        )
+
+        async def http(client, request, **kwargs):
+            requests.append(json.loads(request.content))
+            reply = next(replies)
+            message = {
+                "role": "assistant",
+                "content": reply.text or None,
+                "reasoning": "private scratch",
+            }
+            if reply.calls:
+                call = reply.calls[0]
+                message["tool_calls"] = [
+                    {
+                        "type": "function",
+                        "id": call.id,
+                        "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+                    }
+                ]
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "id": "fixture",
+                    "created": 1,
+                    "model": "fixture",
+                    "system_fingerprint": "",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "tool_calls" if reply.calls else "stop",
+                            "message": message,
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+                },
+            )
+
+        send = AsyncMock(side_effect=OBSERVATIONS)
+
+        @asynccontextmanager
+        async def tools(*args):
+            yield send
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(
+                os.environ,
+                {**{k: v for k, v in os.environ.items() if not k.startswith("HF_")}, **env},
+                clear=True,
+            ),
+            patch("research.__main__.load_dotenv"),
+            patch("research.__main__.firecrawl", tools),
+            patch.object(httpx.AsyncClient, "send", http),
+            patch("builtins.input", return_value="a"),
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            root = Path(directory)
+            report = root / "export.md"
+            rc = main(
+                [
+                    TOPIC,
+                    "--max-subtasks",
+                    "1",
+                    "--max-total-subtasks",
+                    "1",
+                    "--max-rounds",
+                    "0",
+                    "--max-agent-steps",
+                    "4",
+                    "--max-model-calls",
+                    "8",
+                    "--max-tool-calls",
+                    "3",
+                    "--max-seconds",
+                    "420",
+                    "--call-timeout",
+                    "90",
+                    "--runs-dir",
+                    str(root / "runs"),
+                    "--output",
+                    str(report),
+                ]
+            )
+            self.assertEqual(rc, 0, stderr.getvalue())
+            self.assertEqual(requests[0]["model"], "moonshotai/Kimi-K2.6:deepinfra")
+            self.assertEqual(requests[0]["max_tokens"], 3072)
+            self.assertEqual(requests[5]["model"], model_id + ":deepinfra")
+            self.assertEqual(len(requests), 7)
+            self.assertTrue(all("tools" in req for req in requests[2:5]))
+            self.assertNotIn("tools", requests[5])
+            self.assertNotIn("tools", requests[6])
+            self.assertEqual(send.await_count, 3)
+            self.assertIn("Partial report", report.read_text(encoding="utf-8"))
+            log = next((root / "runs").glob("*/events.jsonl")).read_text(encoding="utf-8")
+            self.assertIn("tools 3/3", stderr.getvalue())
+            self.assertIn("Final researcher turn", stderr.getvalue())
+            self.assertIn("Recovered", stderr.getvalue())
+            self.assertNotIn("11 weeks", stdout.getvalue())
+            self.assertNotIn("private scratch", stdout.getvalue() + stderr.getvalue() + log)
+            self.assertEqual(json.loads(log.splitlines()[-1])["status"], "partial")

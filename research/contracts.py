@@ -76,6 +76,19 @@ class Reply:
     input_tokens: int | None = None
     output_tokens: int | None = None
     model: str | None = None
+    max_tokens: int | None = None
+    finish_reason: str | None = None
+    reasoning_only: bool = False
+
+    def __post_init__(self):
+        # Some chat providers put private reasoning inline rather than in a
+        # separate field. Never treat it as a plan, evidence or report text.
+        text = self.text or ""
+        if re.search(r"</?(?:think|reasoning)\b", text, re.I):
+            text = re.split(r"</(?:think|reasoning)\s*>", text, flags=re.I)[-1]
+            text = re.split(r"<(?:think|reasoning)\b", text, flags=re.I)[0].strip()
+            self.reasoning_only = not text and not self.calls
+        self.text = text
 
 
 Model = Callable[[str, list[dict], list[dict] | None], Awaitable[Reply]]
@@ -89,8 +102,8 @@ class Task:
     id: str
     question: str
     finding: Finding | None = None
-    recovered: list[Finding] = field(default_factory=list)
     error: str | None = None
+    recovered: list[Finding] = field(default_factory=list)
 
 
 @dataclass

@@ -110,6 +110,8 @@ class Runtime:
 
     def event(self, stage, status, *, task_id=None, started=None, **fields):
         duration = monotonic() - (started if started is not None else self.started)
+        fields.setdefault("model_calls", self.session.model_calls)
+        fields.setdefault("tool_calls", self.session.tool_calls)
         self.emit(
             dict(
                 time=datetime.now(UTC).isoformat(),
@@ -176,7 +178,16 @@ class Runtime:
                     input_tokens=value.input_tokens,
                     output_tokens=value.output_tokens,
                     model=value.model,
+                    max_tokens=value.max_tokens,
                 )
+                if value.finish_reason in ("length", "max_tokens") or value.reasoning_only:
+                    code = (
+                        "output_limit"
+                        if value.finish_reason in ("length", "max_tokens")
+                        else "reasoning_only"
+                    )
+                    self.event(stage, "error", error=code, **fields)
+                    raise Stop(code)
             self.event(stage, "completed", **fields)
             return value
 

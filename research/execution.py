@@ -16,6 +16,8 @@ async def execute_batch(runtime: Runtime, send, questions: list[str]):
         if len(session.tasks) >= runtime.limits.total_tasks:
             raise Stop("task_limit")
         # Evidence requires at least a tool turn and a final answer.
+        if runtime.remaining() <= runtime.answer_window:
+            raise Stop("time_limit")
         runtime.check(models=2, tools=1)
         task = Task(f"t{len(session.tasks) + 1}", question)
         session.tasks.append(task)
@@ -46,6 +48,7 @@ async def execute_task(runtime: Runtime, send, task: Task):
             "model_limit",
             "step_limit",
             "final_tool_request",
+            "invalid_final_response",
             "timeout",
             "output_limit",
             "reasoning_only",
@@ -63,7 +66,8 @@ async def execute_task(runtime: Runtime, send, task: Task):
         if cancelled:
             raise
         task.error = code
-        runtime.event("task", "failed", task_id=task.id, error=task.error, started=started)
+        if not task.recovered:
+            runtime.event("task", "failed", task_id=task.id, error=task.error, started=started)
         if task.error in {"model_limit", "tool_limit", "time_limit", "authentication"}:
             raise Stop(task.error) from None
     else:

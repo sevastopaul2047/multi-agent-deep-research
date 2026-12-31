@@ -18,7 +18,13 @@ from .contracts import (
     parse_json,
 )
 from .execution import execute_batch
-from .planning import decision_prompt, new_questions, plan_prompt, split_prompt
+from .planning import (
+    bounded_plan,
+    decision_prompt,
+    new_questions,
+    plan_prompt,
+    split_prompt,
+)
 from .report import cited_report, synthesis_prompt
 from .runtime import Limits, Runtime, Stop, error_code
 
@@ -29,7 +35,12 @@ async def prepare(rt: Runtime, approve: Approve):
     session = rt.session
     if not session.topic:
         raise Stop("empty_topic")
-    plan = await rt.text("planner", plan_prompt(session.topic))
+    count = min(rt.limits.initial_tasks, rt.limits.total_tasks)
+    budget = rt.budget()
+    draft = await rt.text("planner", plan_prompt(session.topic, budget, count))
+    plan = bounded_plan(draft, session.topic, budget, count)
+    if plan != draft:
+        rt.event("planner", "adjusted")
     rt.event("approval", "requested")
     async with asyncio.timeout(rt.remaining()):
         approved = await approve(plan)
@@ -40,13 +51,13 @@ async def prepare(rt: Runtime, approve: Approve):
         raise Stop("empty_plan")
     session.plan = approved.strip()
     rt.event("approval", "approved" if session.plan == plan else "edited")
-    count = min(rt.limits.initial_tasks, rt.limits.total_tasks)
-    prompt = split_prompt(session.topic, session.plan, count)
+    prompt = split_prompt(session.topic, session.plan, count, rt.budget())
     try:
         tasks = parse_json(Tasks, await rt.text("splitter", prompt))
     except ValidationError:
         # One corrected generation for malformed model output, not a request retry.
         rt.event("splitter", "correction", error="invalid_tasks")
+        prompt = split_prompt(session.topic, session.plan, count, rt.budget())
         prompt += "\nPrevious output failed validation. Use only the specified JSON."
         tasks = parse_json(Tasks, await rt.text("splitter", prompt))
     return tasks.tasks[:count]
@@ -56,14 +67,16 @@ async def collect(rt, tools, batch, questions):
     session, limits = rt.session, rt.limits
     rt.check(models=2, tools=1)
     async with AsyncExitStack() as stack:
+        rt.event("mcp", "started")
         async with asyncio.timeout(min(rt.remaining(), limits.call_timeout)):
             send = await stack.enter_async_context(tools())
+        rt.event("mcp", "ready")
         while True:
             await batch(rt, send, questions)
             if not limits.additional_rounds or not any(t.finding for t in session.tasks):
                 return
             remaining = limits.total_tasks - len(session.tasks)
-            prompt = decision_prompt(session, max(1, remaining))
+            prompt = decision_prompt(session, rt.budget())
             raw = await rt.text("coordinator", prompt)
             try:
                 decision = parse_json(Decision, raw)
@@ -87,20 +100,19 @@ async def synthesize(rt):
     session = rt.session
     findings = [(t.question, t.finding) for t in session.tasks if t.finding]
     excerpts = [(t.question, excerpt) for t in session.tasks for excerpt in t.recovered]
-    findings.extend(excerpts)
-    if not findings:
+    if not findings and not excerpts:
         raise Stop(session.reason or "no_evidence")
     failed = [t.id for t in session.tasks if t.error]
-    if failed and not session.reason:
+    if (failed or excerpts) and not session.reason:
         session.reason = "task_failure"
     reason = None
     if session.reason:
         reason = f"Incomplete coverage: {session.reason.replace('_', ' ')}."
         if failed:
-            reason += " Failed tasks: " + ", ".join(failed) + "."
+            reason += " Unfinished tasks: " + ", ".join(failed) + "."
     if excerpts:
         reason += " Includes recovered web excerpts from unfinished research."
-    prompt, urls = synthesis_prompt(session.topic, findings)
+    prompt, urls = synthesis_prompt(session.topic, findings, excerpts)
     if excerpts:
         prompt += (
             "\nSome evidence consists of unreviewed verbatim web excerpts. "
