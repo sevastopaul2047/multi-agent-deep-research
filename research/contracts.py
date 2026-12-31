@@ -2,6 +2,8 @@
 
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
@@ -74,6 +76,12 @@ class Reply:
     input_tokens: int | None = None
     output_tokens: int | None = None
     model: str | None = None
+
+
+Model = Callable[[str, list[dict], list[dict] | None], Awaitable[Reply]]
+Send = Callable[[str, dict], Awaitable[str]]
+Tools = Callable[[], AbstractAsyncContextManager[Send]]
+Approve = Callable[[str], Awaitable[str | None]]
 
 
 @dataclass

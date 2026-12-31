@@ -217,3 +217,67 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.session([PLAN, split("a"), *study(), FINISH, Reply("fake [9]")])
         self.assertEqual(result.status, "failed")
         self.assertIsNone(result.report)
+
+    async def test_stalled_mcp_teardown_cannot_consume_synthesis_reserve(self):
+        @asynccontextmanager
+        async def slow_close():
+            yield AsyncMock(return_value=URL)
+            await asyncio.sleep(0.5)
+
+        model = AsyncMock(side_effect=[PLAN, split("a"), *study(), REPORT])
+        result = await run_session(
+            "topic",
+            model,
+            slow_close,
+            AsyncMock(return_value="plan"),
+            limits=Limits(seconds=0.2, additional_rounds=0),
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.reason, "time_limit")
+        self.assertIn(URL, result.report)
+
+    async def test_approval_timeout_and_no_mcp_startup(self):
+        model = AsyncMock(return_value=PLAN)
+        tools = AsyncMock()
+
+        async def blocked(plan):
+            await asyncio.Event().wait()
+
+        async with asyncio.timeout(1):
+            result = await run_session("topic", model, tools, blocked, limits=Limits(seconds=0.05))
+        self.assertEqual(result.status, "failed")
+        tools.assert_not_called()
+        model.assert_awaited_once()
+
+    async def test_model_retry_cannot_spend_synthesis_call(self):
+        result = await self.session(
+            [PLAN, split("a"), *study(), TimeoutError(), REPORT], model_calls=6
+        )
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.model_calls, 6)
+        self.assertEqual(self.roles()[-2:], ["coordinator", "synthesis"])
+
+    async def test_limits_reject_invalid_configuration(self):
+        for args in [
+            {"initial_tasks": 0},
+            {"tool_calls": -1},
+            {"additional_rounds": -1},
+            {"seconds": float("nan")},
+            {"call_timeout": float("inf")},
+            {"model_calls": True},
+        ]:
+            with self.assertRaises(ValueError):
+                Limits(**args)
+
+    async def test_cancellation_propagates_and_is_logged(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.session([asyncio.CancelledError()])
+        self.assertEqual(self.events[-1]["status"], "cancelled")
+        self.assertFalse(self.opened)
+
+    async def test_repeated_transient_error_exhausts_one_retry(self):
+        result = await self.session([ConnectionError(), ConnectionError(), PLAN])
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.reason, "connection")
+        self.assertEqual(result.model_calls, 2)
+        self.assertFalse(self.opened)

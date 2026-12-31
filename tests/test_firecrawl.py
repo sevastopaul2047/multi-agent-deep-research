@@ -65,3 +65,25 @@ class FirecrawlTests(unittest.IsolatedAsyncioTestCase):
             await research_question(chat, lambda n, a: fetch(session, n, a), 5, "q")
         chat.assert_awaited_once()
         session.call_tool.assert_awaited_once()
+
+    async def test_structured_server_error_codes_are_safe_and_actionable(self):
+        from research.runtime import error_code
+
+        session = AsyncMock()
+        for status, expected in [
+            (401, "authentication"),
+            (429, "rate_limited"),
+            (503, "connection"),
+        ]:
+            session.call_tool.return_value = CallToolResult(
+                content=[],
+                isError=True,
+                structuredContent={
+                    "success": False,
+                    "error": {"status": status, "message": "private"},
+                },
+            )
+            with self.assertRaises(RuntimeError) as raised:
+                await fetch(session, SEARCH, {"query": "science"})
+            self.assertEqual(error_code(raised.exception), expected)
+            self.assertNotIn("private", str(raised.exception))

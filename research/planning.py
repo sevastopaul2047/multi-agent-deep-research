@@ -22,11 +22,11 @@ Approved plan: {plan}"""
 
 def decision_prompt(session: Session, remaining: int):
     evidence = [
-        dict(
-            question=t.question,
-            error=t.error,
-            finding=t.finding.model_dump(mode="json") if t.finding else None,
-        )
+        {
+            "question": t.question,
+            "error": t.error,
+            "finding": t.finding.model_dump(mode="json") if t.finding else None,
+        }
         for t in session.tasks
     ]
     return f"""Assess whether the evidence answers the topic under the approved plan.

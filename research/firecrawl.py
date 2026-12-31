@@ -57,10 +57,14 @@ def request(name: str, args: dict) -> dict:
     return {**validated, "formats": ["markdown"]}
 
 
+class FirecrawlError(RuntimeError):
+    def __init__(self, status=None):
+        super().__init__("Firecrawl returned a failure")
+        self.status_code = status
+
+
 async def fetch(session: ClientSession, name: str, payload: dict) -> str:
     result = await session.call_tool(name, payload)
-    if result.isError:
-        raise RuntimeError("Firecrawl rejected the request")
     data = result.structuredContent
     text = "\n".join(block.text for block in result.content if block.type == "text").strip()
     if not data and text:
@@ -68,8 +72,16 @@ async def fetch(session: ClientSession, name: str, payload: dict) -> str:
             data = json.loads(text)
         except json.JSONDecodeError:
             pass  # Plain Markdown is valid scrape output.
-    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
-        raise RuntimeError("Firecrawl returned a failure")
+    envelope = data if isinstance(data, dict) else {}
+    if result.isError or envelope.get("success") is False or envelope.get("error"):
+        error = envelope.get("error")
+        if isinstance(error, dict):
+            if error.get("code") == "network_error":
+                raise ConnectionError("Firecrawl connection failed")
+            if error.get("code") == "timeout":
+                raise TimeoutError("Firecrawl timed out")
+            raise FirecrawlError(error.get("status"))
+        raise FirecrawlError()
     if result.structuredContent:
         return json.dumps(result.structuredContent, ensure_ascii=False)
     if not text:
@@ -93,13 +105,13 @@ async def firecrawl(api_key: str, timeout: float = 45):
     server = server_parameters(api_key)
     # Never forward arbitrary server diagnostics (which can include credentials).
     with open(os.devnull, "w") as sink:
-        async with stdio_client(server, errlog=sink) as streams:
-            async with ClientSession(
-                *streams, read_timeout_seconds=timedelta(seconds=timeout)
-            ) as session:
-                async with asyncio.timeout(timeout):
-                    await session.initialize()
-                    available = {tool.name for tool in (await session.list_tools()).tools}
-                    if not TOOLS.keys() <= available:
-                        raise RuntimeError("Required Firecrawl tools not available")
-                yield partial(fetch, session)
+        async with (
+            stdio_client(server, errlog=sink) as streams,
+            ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session,
+        ):
+            async with asyncio.timeout(timeout):
+                await session.initialize()
+                available = {tool.name for tool in (await session.list_tools()).tools}
+                if not TOOLS.keys() <= available:
+                    raise RuntimeError("Required Firecrawl tools not available")
+            yield partial(fetch, session)

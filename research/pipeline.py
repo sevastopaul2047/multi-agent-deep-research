@@ -1,20 +1,31 @@
 """CLI-independent research lifecycle. Only Python admits and dispatches work."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from contextlib import AsyncExitStack
 from uuid import uuid4
 
 from pydantic import ValidationError
 
-from .contracts import Decision, Finding, Session, Tasks, parse_json
+from .contracts import (
+    Approve,
+    Decision,
+    Finding,
+    Model,
+    Session,
+    Tasks,
+    Tools,
+    parse_json,
+)
 from .execution import execute_batch
 from .planning import decision_prompt, new_questions, plan_prompt, split_prompt
 from .report import cited_report, synthesis_prompt
 from .runtime import Limits, Runtime, Stop, error_code
 
+DEFAULT_LIMITS = Limits()
 
-async def prepare(rt: Runtime, approve):
+
+async def prepare(rt: Runtime, approve: Approve):
     session = rt.session
     if not session.topic:
         raise Stop("empty_topic")
@@ -52,9 +63,12 @@ async def collect(rt, tools, batch, questions):
             if not limits.additional_rounds or not any(t.finding for t in session.tasks):
                 return
             remaining = limits.total_tasks - len(session.tasks)
-            prompt = decision_prompt(session, remaining)
+            prompt = decision_prompt(session, max(1, remaining))
             raw = await rt.text("coordinator", prompt)
-            decision = parse_json(Decision, raw)
+            try:
+                decision = parse_json(Decision, raw)
+            except ValidationError:
+                raise Stop("invalid_decision") from None
             rt.event("decision", decision.action, round=session.rounds)
             if decision.action == "finish":
                 return
@@ -83,6 +97,9 @@ async def synthesize(rt):
         if failed:
             reason += " Failed tasks: " + ", ".join(failed) + "."
     prompt, urls = synthesis_prompt(session.topic, findings)
+    prompt += f"\nApproved research scope: {session.plan}"
+    if reason:
+        prompt += f"\nExplain gaps without guessing. {reason}"
     text = await rt.text("synthesis", prompt)
     try:
         session.report = cited_report(text, urls, reason)
@@ -92,15 +109,15 @@ async def synthesize(rt):
 
 
 async def run_session(
-    topic,
-    model,
-    tools,
-    approve,
+    topic: str,
+    model: Model,
+    tools: Tools,
+    approve: Approve,
     *,
-    limits=Limits(),
-    emit=lambda event: None,
-    session_id=None,
-    cache=None,
+    limits: Limits = DEFAULT_LIMITS,
+    emit: Callable[[dict], None] = lambda event: None,
+    session_id: str | None = None,
+    cache: MutableMapping[str, str] | None = None,
     batch=execute_batch,
 ) -> Session:
     """Run one session. Inject async model, tool context factory and plan reviewer.
@@ -116,24 +133,37 @@ async def run_session(
         if not questions:
             session.status = "rejected"
         else:
+            # Bound the entire research phase, including MCP startup and teardown.
+            phase = asyncio.timeout(rt.remaining())
             try:
-                await collect(rt, tools, batch, questions)
+                async with phase:
+                    await collect(rt, tools, batch, questions)
             except Exception as exc:
                 session.reason = error_code(exc)
+                if session.reason == "timeout" and phase.expired():
+                    session.reason = "time_limit"
+                for task in session.tasks:
+                    if not task.finding and not task.error:
+                        task.error = session.reason
+                        rt.event("task", "failed", task_id=task.id, error=task.error)
                 rt.event("collection", "stopped", error=session.reason)
             await synthesize(rt)
+    except asyncio.CancelledError:
+        session.status = "cancelled"
+        raise
     except Exception as exc:
         session.status = "failed"
         session.reason = error_code(exc)
-    rt.event(
-        "session",
-        session.status,
-        error=session.reason,
-        model_calls=session.model_calls,
-        tool_calls=session.tool_calls,
-        rounds=session.rounds,
-        tasks=len(session.tasks),
-    )
+    finally:
+        rt.event(
+            "session",
+            session.status,
+            error=session.reason,
+            model_calls=session.model_calls,
+            tool_calls=session.tool_calls,
+            rounds=session.rounds,
+            tasks=len(session.tasks),
+        )
     return session
 
 

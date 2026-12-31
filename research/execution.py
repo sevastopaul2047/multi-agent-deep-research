@@ -1,5 +1,6 @@
 """Sequential task executor. A batch is the future bounded-worker boundary."""
 
+from functools import partial
 from time import monotonic
 
 from .contracts import Task
@@ -16,23 +17,22 @@ async def execute_batch(runtime: Runtime, send, questions: list[str]):
         runtime.check(models=2, tools=1)
         task = Task(f"t{len(session.tasks) + 1}", question)
         session.tasks.append(task)
-        started = monotonic()
-        runtime.event("task", "started", task_id=task.id, round=session.rounds)
+        await execute_task(runtime, send, task)
 
-        async def chat(messages, schemas):
-            return await runtime.chat("researcher", messages, schemas, task.id)
 
-        async def dispatch(name, payload):
-            return await runtime.tool(send, name, payload, task.id)
-
-        try:
-            task.finding = await research_question(
-                chat, dispatch, runtime.limits.agent_steps, question
-            )
-        except Exception as exc:
-            task.error = error_code(exc)
-            runtime.event("task", "failed", task_id=task.id, error=task.error, started=started)
-            if task.error in {"model_limit", "tool_limit", "time_limit", "authentication"}:
-                raise Stop(task.error) from None
-        else:
-            runtime.event("task", "completed", task_id=task.id, started=started)
+async def execute_task(runtime: Runtime, send, task: Task):
+    started = monotonic()
+    runtime.event("task", "started", task_id=task.id, round=runtime.session.rounds)
+    chat = partial(runtime.chat, "researcher", task_id=task.id)
+    dispatch = partial(runtime.tool, send, task_id=task.id)
+    try:
+        task.finding = await research_question(
+            chat, dispatch, runtime.limits.agent_steps, task.question
+        )
+    except (Stop, ValueError, TypeError, KeyError) as exc:
+        task.error = error_code(exc)
+        runtime.event("task", "failed", task_id=task.id, error=task.error, started=started)
+        if task.error in {"model_limit", "tool_limit", "time_limit", "authentication"}:
+            raise Stop(task.error) from None
+    else:
+        runtime.event("task", "completed", task_id=task.id, started=started)

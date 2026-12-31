@@ -40,7 +40,7 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
             return Reply(calls=[Call("firecrawl_search", {"query": query}, "search")])
 
         scrape = Reply(calls=[Call("firecrawl_scrape", {"url": URL}, "scrape")])
-        finding = Reply(json.dumps(dict(summary="Evidence", sources=[URL])))
+        finding = Reply(json.dumps({"summary": "Evidence", "sources": [URL]}))
         ids = set()
         for _ in range(2):
             events = []

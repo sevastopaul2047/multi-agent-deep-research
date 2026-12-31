@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import MutableMapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from time import monotonic
 
 import httpx
@@ -34,7 +34,7 @@ def error_code(exc: Exception) -> str:
         return str(exc)
     if isinstance(exc, BaseExceptionGroup):
         return error_code(exc.exceptions[0])
-    status = getattr(getattr(exc, "response", None), "status_code", None)
+    status = getattr(getattr(exc, "response", exc), "status_code", None)
     if isinstance(exc, McpError):
         status = exc.error.code
     if status in (401, 403):
@@ -71,7 +71,7 @@ class Runtime:
         duration = monotonic() - (started if started is not None else self.started)
         self.emit(
             dict(
-                time=datetime.now(timezone.utc).isoformat(),
+                time=datetime.now(UTC).isoformat(),
                 session_id=self.session.id,
                 task_id=task_id,
                 stage=stage,
@@ -106,7 +106,7 @@ class Runtime:
             else:
                 self.session.model_calls += 1
             started = monotonic()
-            fields = dict(task_id=task_id, kind=kind, attempt=attempt, started=started)
+            fields = {"task_id": task_id, "kind": kind, "attempt": attempt, "started": started}
             self.event(stage, "started", **fields)
             try:
                 async with asyncio.timeout(timeout):
