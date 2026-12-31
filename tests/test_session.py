@@ -158,12 +158,18 @@ class CLITests(unittest.TestCase):
                 },
             )
 
+        # Windows needs SYSTEMROOT for SSL initialization. Share only OS settings
+        # with the MCP subprocess and keep the mock credentials in the CLI.
+        system_keys = ("SYSTEMROOT", "WINDIR", "PATH", "COMSPEC", "TEMP", "TMP", "PATHEXT")
+        system_env = {key: os.environ[key] for key in system_keys if key in os.environ}
         server = StdioServerParameters(
-            command=sys.executable, args=[str(Path(__file__).with_name("fixture_mcp.py"))]
+            command=sys.executable,
+            args=[str(Path(__file__).resolve().with_name("fixture_mcp.py"))],
+            env=system_env,
         )
         with (
             TemporaryDirectory() as directory,
-            patch.dict(os.environ, ENV, clear=True),
+            patch.dict(os.environ, {**system_env, **ENV}, clear=True),
             patch("research.__main__.load_dotenv"),
             patch.object(httpx.AsyncClient, "send", http),
             patch("research.firecrawl.server_parameters", return_value=server),
