@@ -11,7 +11,7 @@ import httpx
 from mcp import McpError
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
 
-from .contracts import Reply, Session
+from .contracts import Reply, RoutedModel, Session
 from .telemetry import SessionEvents
 
 
@@ -139,7 +139,17 @@ class Runtime:
         if self.session.tool_calls + tools > self.limits.tool_calls:
             raise Stop("tool_limit")
 
-    async def invoke(self, stage, operation, *, task_id=None, tool=False, keep_answer=False):
+    async def invoke(
+        self,
+        stage,
+        operation,
+        *,
+        task_id=None,
+        tool=False,
+        keep_answer=False,
+        model_name=None,
+        alternate=None,
+    ):
         final = stage == "synthesis"
         kind = "tool" if tool else "model"
         required = int(not tool) + int(keep_answer)
@@ -153,13 +163,25 @@ class Runtime:
             return window
 
         for attempt in (1, 2):
-            timeout = min(available(), self.limits.call_timeout)
+            window = available()
+            can_retry = (
+                self.session.model_calls + required + int(not final) < self.limits.model_calls
+            )
+            # On a tight deadline, leave time for an explicitly selected alternate.
+            if alternate and attempt == 1 and can_retry and window > 1:
+                window = (window - 0.25) / 2
+            timeout = min(window, self.limits.call_timeout)
+            if attempt == 2 and alternate:
+                model_name, operation = alternate
+                self.event(stage, "fallback", task_id=task_id, model=model_name)
             if tool:
                 self.session.tool_calls += 1
             else:
                 self.session.model_calls += 1
             started = monotonic()
             fields = {"task_id": task_id, "kind": kind, "attempt": attempt, "started": started}
+            if model_name:
+                fields.update(model=model_name, timeout_seconds=round(timeout, 2))
             self.event(stage, "started", **fields)
             try:
                 async with asyncio.timeout(timeout):
@@ -210,11 +232,22 @@ class Runtime:
     async def chat(self, role, messages, tools=None, task_id=None) -> Reply:
         if role == "researcher" and tools is None:
             self.event(role, "final_turn", task_id=task_id)
+        alternate = None
+        model_name = None
+        if isinstance(self.model, RoutedModel):
+            model_name = self.model.targets[role]
+            if role in self.model.fallbacks:
+                alternate = (
+                    self.model.fallbacks[role],
+                    lambda: self.model.alternate(role, messages, tools),
+                )
         return await self.invoke(
             role,
             lambda: self.model(role, messages, tools),
             task_id=task_id,
             keep_answer=role == "researcher" and tools is not None,
+            model_name=model_name,
+            alternate=alternate,
         )
 
     async def text(self, role, prompt) -> str:

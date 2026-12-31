@@ -94,6 +94,19 @@ class Reply:
 
 
 Model = Callable[[str, list[dict], list[dict] | None], Awaitable[Reply]]
+
+
+@dataclass
+class RoutedModel:
+    primary: Model
+    alternate: Model
+    targets: dict[str, str]
+    fallbacks: dict[str, str]
+
+    async def __call__(self, role, messages, tools):
+        return await self.primary(role, messages, tools)
+
+
 Send = Callable[[str, dict], Awaitable[str]]
 Tools = Callable[[], AbstractAsyncContextManager[Send]]
 Approve = Callable[[str], Awaitable[str | None]]

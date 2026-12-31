@@ -135,10 +135,11 @@ def arguments(argv):
         parser.error("Set " + ", ".join(missing))
     try:
         targets = model_targets(os.environ)
+        backups = model_targets(os.environ, fallback=True)
         caps = output_limits(os.environ, args.max_output_tokens)
     except ValueError as exc:
         parser.error(str(exc))
-    return args, limits, targets, caps
+    return args, limits, targets, caps, backups
 
 
 HINTS = {
@@ -173,7 +174,9 @@ def progress(event: dict, limits: Limits):
         "synthesis": "Writing cited report",
         "session": "Session",
     }
-    if status == "final_turn":
+    if status == "fallback":
+        message = f"{stage} switching to configured fallback: {event['model']}"
+    elif status == "final_turn":
         message = "Final researcher turn (tools disabled)"
     elif status == "recovered":
         message = f"Recovered {event['excerpts']} source-linked excerpts"
@@ -201,8 +204,8 @@ def progress(event: dict, limits: Limits):
 
 
 def main(argv=None):
-    args, limits, targets, caps = arguments(argv)
-    model = hf_model(os.environ["HF_TOKEN"].strip(), targets, limits.call_timeout, caps)
+    args, limits, targets, caps, backups = arguments(argv)
+    model = hf_model(os.environ["HF_TOKEN"].strip(), targets, limits.call_timeout, caps, backups)
     tools = partial(firecrawl, os.environ["FIRECRAWL_API_KEY"].strip(), limits.call_timeout)
     try:
         files = SessionFiles(args.runs_dir)

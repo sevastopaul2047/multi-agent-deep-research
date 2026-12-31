@@ -7,7 +7,7 @@ import re
 from huggingface_hub import AsyncInferenceClient
 from pydantic import ValidationError
 
-from .contracts import Call, Finding, Reply
+from .contracts import Call, Finding, Reply, RoutedModel
 from .evidence import verified_finding
 from .firecrawl import SCHEMAS, request
 from .runtime import Stop
@@ -109,7 +109,7 @@ def investigate(model, tools, steps: int, question: str) -> Finding:
 ROLES = ("planner", "splitter", "coordinator", "researcher", "synthesis")
 
 
-def model_targets(env) -> dict[str, str]:
+def model_targets(env, *, fallback=False) -> dict[str, str]:
     """Resolve independent model/provider overrides without retaining credentials."""
     targets = {}
     for role in ROLES:
@@ -118,12 +118,18 @@ def model_targets(env) -> dict[str, str]:
         provider = (
             env.get(prefix + "PROVIDER", "").strip() or env.get("HF_PROVIDER", "").strip() or "auto"
         )
+        original = (model, provider)
+        if fallback:
+            model = env.get(prefix + "FALLBACK_MODEL_ID", "").strip() or model
+            provider = env.get(prefix + "FALLBACK_PROVIDER", "").strip() or provider
+            if (model, provider) == original:
+                continue
         if (
             not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)?", model)
             or not re.fullmatch(r"[\w-]+", provider)
             or any(
-                env.get(k, "").strip() in (model, provider)
-                for k in ("HF_TOKEN", "FIRECRAWL_API_KEY")
+                env.get(k, "").strip() and env[k].strip() in (model, provider)
+                for k in ("HF_TOKEN", "FIRECRAWL_API_KEY", "APP_ACCESS_TOKEN")
             )
         ):
             raise ValueError(
@@ -156,11 +162,13 @@ def output_limits(env, ceiling: int | None = None) -> dict[str, int]:
     return limits
 
 
-def hf_model(token: str, targets: dict[str, str], timeout: float, token_limits=None):
+def hf_model(
+    token: str, targets: dict[str, str], timeout: float, token_limits=None, fallbacks=None
+):
     caps = token_limits if token_limits is not None else output_limits({})
 
-    async def complete(role, messages, tools):
-        target = targets[role]
+    async def complete(routes, role, messages, tools):
+        target = routes[role]
         async with AsyncInferenceClient(
             target, provider="auto", token=token, timeout=timeout
         ) as client:
@@ -177,4 +185,9 @@ def hf_model(token: str, targets: dict[str, str], timeout: float, token_limits=N
             answer.output_tokens = output.usage.completion_tokens
         return answer
 
-    return complete
+    from functools import partial
+
+    alternates = fallbacks or {}
+    return RoutedModel(
+        partial(complete, targets), partial(complete, alternates), targets, alternates
+    )

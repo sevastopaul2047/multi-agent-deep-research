@@ -78,12 +78,13 @@ def live_providers(env):
         return None
     try:
         targets, caps = model_targets(env), output_limits(env)
+        backups = model_targets(env, fallback=True)
     except ValueError:
         return None
 
     def build(topic, limits):
         return (
-            hf_model(env["HF_TOKEN"].strip(), targets, limits.call_timeout, caps),
+            hf_model(env["HF_TOKEN"].strip(), targets, limits.call_timeout, caps, backups),
             partial(firecrawl, env["FIRECRAWL_API_KEY"].strip(), limits.call_timeout),
         )
 
@@ -169,6 +170,8 @@ def create_app(*, env=None, local_demo=False, demo_factory=demo_providers):
         return {
             "limits": DEFAULTS,
             "maximum": MAXIMUM,
+            "models": model_targets(env) if live_factory else {},
+            "fallbacks": model_targets(env, fallback=True) if live_factory else {},
             "live": live_factory is not None,
             "samples": list(SAMPLES),
         }

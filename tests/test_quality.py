@@ -80,3 +80,39 @@ class Quality(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.coverage, "limited")
         self.assertIn("Missing rural data", model.await_args.args[1][0]["content"])
         send.assert_awaited_once()
+
+    async def test_alternate_is_explicit_and_bounded(self):
+        from research.contracts import RoutedModel, Session
+        from research.providers import model_targets
+        from research.runtime import Runtime, Stop
+
+        env = {
+            "HF_MODEL_ID": "org/main",
+            "HF_PROVIDER": "first",
+            "HF_PLANNER_FALLBACK_PROVIDER": "second",
+        }
+        backup = model_targets(env, fallback=True)
+        self.assertEqual(backup, {"planner": "org/main:second"})
+        for error, cap, success in [
+            (TimeoutError(), 3, True),
+            (TimeoutError(), 2, False),
+            (ValueError(), 3, False),
+        ]:
+            primary = AsyncMock(side_effect=error)
+            alternate = AsyncMock(return_value=Reply("good"))
+            events = []
+            rt = Runtime(
+                Session("id", "topic"),
+                Limits(model_calls=cap),
+                RoutedModel(primary, alternate, model_targets(env), backup),
+                events.append,
+                None,
+            )
+            if success:
+                self.assertEqual(await rt.text("planner", "q"), "good")
+            else:
+                with self.assertRaises(Stop):
+                    await rt.text("planner", "q")
+            self.assertEqual(alternate.await_count, int(success))
+            self.assertEqual(sum(e["status"] == "fallback" for e in events), int(success))
+            self.assertLess(rt.session.model_calls, cap)
