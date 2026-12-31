@@ -12,6 +12,7 @@ from mcp import McpError
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
 
 from .contracts import Reply, Session
+from .telemetry import SessionEvents
 
 
 class Limits(BaseModel):
@@ -89,7 +90,7 @@ class Runtime:
         self.limits = limits
         self.cache = {} if cache is None else cache
         self.model = model
-        self.emit = emit
+        self.emit = SessionEvents(emit)
         self.started = monotonic()
         self.deadline = self.started + limits.seconds
         self.work_deadline = self.deadline - min(limits.call_timeout, limits.seconds / 4)

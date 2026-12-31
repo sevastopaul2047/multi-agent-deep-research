@@ -33,6 +33,9 @@ test('review edits, run real engine, inspect activity and download cited Markdow
   await expect(page.locator('.report a')).toHaveCount(2)
   await expect(page.locator('.report a').first()).toHaveAttribute('rel', /noopener noreferrer/)
   await expect(page.locator('.tasks')).toContainText('2 of 2 complete')
+  await page.getByText('Session summary').click()
+  await expect(page.locator('.stats')).toContainText('No token usage reported.')
+  await expect(page.locator('.stats')).toContainText('Cache hits / misses')
   await button(page, 'Show all activity').click()
   await expect(page.locator('.timeline')).toContainText('Follow-up · round 1')
   const download = page.waitForEvent('download')
@@ -85,7 +88,7 @@ test('limits are editable and an exhausted budget produces a marked partial resu
   await button(page, 'Approve plan').click()
   await expect(page.getByRole('status')).toHaveText('Partial report')
   await expect(page.locator('.report')).toContainText('Incomplete coverage')
-  await expect(page.locator('.counts')).toContainText('6 / 6')
+  await expect(page.locator('.activity > .counts')).toContainText('6 / 6')
 })
 
 test('keyboard and timeout feedback after a very short session', async ({ page }) => {

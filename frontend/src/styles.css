@@ -937,3 +937,24 @@ dialog .row {
     scroll-behavior: auto !important;
   }
 }
+.stats {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  font-size: 14px;
+}
+.stats .counts {
+  border: 0;
+  padding: 0;
+  margin: 15px 0 10px;
+}
+.stats small {
+  font-size: 12px;
+}
+.stats dt:first-letter {
+  text-transform: uppercase;
+}
+.stats h3 {
+  margin: 20px 0 0;
+  font-size: 20px;
+}

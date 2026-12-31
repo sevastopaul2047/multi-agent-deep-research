@@ -31,7 +31,7 @@ Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)**. The commands also work 
 
 1. Select one of the three example questions, or keep the urban tree canopy question. Expand **Research limits** to change the budget.
 2. Choose **Start research**. Inspect the plan, optionally edit and save it, then approve or reject it. Approval time counts toward the deadline.
-3. Watch the tasks, source lookups, elapsed time, follow-up decisions and real call counters. You can cancel during planning, review or research.
+3. Watch the tasks, source lookups, elapsed time, follow-up decisions and real call counters. You can cancel during planning, review or research. Open **Session summary** under Activity after the run for stage durations, cache hits, retries and reported token totals.
 4. Download **Markdown** from the report. Open **History** to revisit other sessions while the server is running.
 
 The demo uses deterministic model and tool adapters, not a second workflow. The examples use illustrative text and `example.org` links; custom questions produce a generic walkthrough, **not real research**. Editing a demo plan exercises the review interface but does not create new fixture content. The demo-only launcher binds to loopback, ignores live credentials, supplies a temporary demo credential to the same-origin UI and uses a temporary archive. Do not expose this launcher through a public proxy. For shared hosting, use the authenticated service below.
@@ -147,7 +147,7 @@ uv run --offline --locked python -m unittest discover -s tests -v
 uv run --offline --locked python -m unittest discover -s tests -p "test_reliability.py" -v
 ```
 
-The Python suite covers engine regressions, approval, cancellation, retries, timeouts, tool validation, secret handling, concurrency rejection, retention and authenticated downloads. It includes simulated HF HTTP responses and a Python MCP subprocess over stdio. No provider credentials are required.
+The Python suite covers session summaries, engine regressions, approval, cancellation, retries, timeouts, tool validation, secret handling, concurrency rejection, retention and authenticated downloads. It includes simulated HF HTTP responses and a Python MCP subprocess over stdio. No provider credentials are required.
 
 Stop local servers on ports 8000 and 5173 before starting these browser tests:
 

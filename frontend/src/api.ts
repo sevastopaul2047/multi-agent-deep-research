@@ -49,6 +49,15 @@ export type RecordEvent = {
   output_tokens?: number
   duration_ms: number
   attempt?: number
+  summary?: {
+    input_tokens: number | null
+    output_tokens: number | null
+    usage_samples: number
+    retries: number
+    cache_hits: number
+    cache_misses: number
+    stage_ms: Record<string, number>
+  }
 }
 export type Events = { events: RecordEvent[]; next: number }
 export const finished = (state: State) =>

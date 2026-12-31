@@ -159,3 +159,12 @@ These are integration points, **not implemented services**.
 ## Web integration boundary (v2)
 
 See the [web specification](web-v2.md). FastAPI supplies an async approval future, server-validated limits, a session sink and either live or explicitly simulated adapters to the same `run_session` call. The registry, not the engine, owns HTTP access control, cancellation and retention. React polls that registry. The production image uses one Uvicorn process serving both the API and compiled static files; increasing the worker count requires shared state and admission control first.
+
+### Session summaries
+
+`research.telemetry.SessionEvents` is a per-session callback around the injected sink, not a tracing service. It folds events into `summary` on the terminal `session` event, including for unsuccessful runs. The browser reads it from the ordinary event cursor and exposes a **Session summary** under Activity. No provider calls, extra endpoints or raw payloads are involved.
+
+- `stage_ms` sums completed or errored attempts for each role/tool. `approval` measures waiting for review, including a timeout. These figures exclude startup, backoff, cancelled in-flight requests and other overhead; they need not sum to the elapsed wall time.
+- `task_outcomes` maps session-local IDs to status and safe error code, including `recovered` when excerpts were salvaged. The session event's top-level `error` carries the overall stop reason.
+- `input_tokens` and `output_tokens` are sums **only where reported**. Missing totals are `null`; `usage_samples` shows how many responses reported at least one count. The demo does not invent token usage.
+- `cache_hits` counts successful cache reads. `cache_misses` counts initial dispatches on uncached requests, including failures; a retry is not another miss. `retries` counts retry events. A future tracing adapter can consume the same sanitized dictionaries.

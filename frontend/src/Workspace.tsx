@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import {
   AlertCircle,
   ArrowLeft,
@@ -64,6 +64,7 @@ function activity(e: RecordEvent) {
 
 function Activity({ session, events }: { session: Session; events: RecordEvent[] }) {
   const [all, setAll] = useState(false)
+  const summary = events.at(-1)?.summary
   const rows = events
     .map((e) => ({ e, text: activity(e) }))
     .filter((x) => x.text)
@@ -109,6 +110,42 @@ function Activity({ session, events }: { session: Session; events: RecordEvent[]
         <button className="text-btn" onClick={() => setAll(!all)}>
           {all ? 'Show less' : 'Show all activity'}
         </button>
+      )}
+      {summary && (
+        <details className="stats">
+          <summary>Session summary</summary>
+          <dl className="counts">
+            <dt>Cache hits / misses</dt>
+            <dd>
+              {summary.cache_hits} / {summary.cache_misses}
+            </dd>
+            <dt>Retries</dt>
+            <dd>{summary.retries}</dd>
+            {summary.usage_samples > 0 && (
+              <>
+                <dt>Reported input tokens</dt>
+                <dd>{summary.input_tokens?.toLocaleString() ?? '—'}</dd>
+                <dt>Reported output tokens</dt>
+                <dd>{summary.output_tokens?.toLocaleString() ?? '—'}</dd>
+              </>
+            )}
+          </dl>
+          <small>
+            {summary.usage_samples
+              ? `Usage returned for ${summary.usage_samples} of ${session.model_calls} model attempts.`
+              : 'No token usage reported.'}
+          </small>
+          <h3>Time by stage</h3>
+          <dl className="counts">
+            {Object.entries(summary.stage_ms).map(([key, ms]) => (
+              <Fragment key={key}>
+                <dt>{key.replace('firecrawl_', 'Web ')}</dt>
+                <dd>{(ms / 1000).toFixed(2)} s</dd>
+              </Fragment>
+            ))}
+          </dl>
+          <small>Completed attempts and approval time, excluding setup and retry delays.</small>
+        </details>
       )}
     </aside>
   )
