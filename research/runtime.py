@@ -1,0 +1,131 @@
+"""One dispatch boundary for accounting, timeout, retry and telemetry."""
+
+import asyncio
+from datetime import datetime, timezone
+from time import monotonic
+
+import httpx
+from mcp import McpError
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
+
+from .contracts import Reply, Session
+
+
+class Limits(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+    initial_tasks: PositiveInt = 3
+    total_tasks: PositiveInt = 6
+    additional_rounds: int = Field(default=2, ge=0)
+    agent_steps: PositiveInt = 5
+    model_calls: PositiveInt = 40
+    tool_calls: PositiveInt = 20
+    seconds: PositiveFloat = 600.0
+    call_timeout: PositiveFloat = 45.0
+
+
+class Stop(Exception):
+    """A controlled stop with a safe, application-defined reason."""
+
+
+def error_code(exc: Exception) -> str:
+    if isinstance(exc, Stop):
+        return str(exc)
+    if isinstance(exc, BaseExceptionGroup):
+        return error_code(exc.exceptions[0])
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, McpError):
+        status = exc.error.code
+    if status in (401, 403):
+        return "authentication"
+    if status in (400, 404, 422, -32602, -32601):
+        return "invalid_request"
+    if status == 429:
+        return "rate_limited"
+    if status == 408 or isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if status in (500, 502, 503, 504) or isinstance(exc, (ConnectionError, httpx.NetworkError)):
+        return "connection"
+    if isinstance(exc, ValueError):
+        return "invalid_data"
+    if isinstance(exc, FileNotFoundError):
+        return "missing_executable"
+    return "provider_error"
+
+
+class Runtime:
+    def __init__(self, session: Session, limits: Limits, model, emit):
+        self.session = session
+        self.limits = limits
+        self.model = model
+        self.emit = emit
+        self.started = monotonic()
+        self.deadline = self.started + limits.seconds
+        self.work_deadline = self.deadline - min(limits.call_timeout, limits.seconds / 4)
+
+    def event(self, stage, status, *, task_id=None, started=None, **fields):
+        duration = monotonic() - (started if started is not None else self.started)
+        self.emit(
+            dict(
+                time=datetime.now(timezone.utc).isoformat(),
+                session_id=self.session.id,
+                task_id=task_id,
+                stage=stage,
+                status=status,
+                duration_ms=round(duration * 1000, 2),
+                **fields,
+            )
+        )
+
+    def remaining(self, final=False):
+        seconds = (self.deadline if final else self.work_deadline) - monotonic()
+        if seconds <= 0:
+            raise Stop("time_limit")
+        return seconds
+
+    def check(self, *, models=0, tools=0, final=False):
+        self.remaining(final)
+        reserve = 0 if final else 1
+        if self.session.model_calls + models + reserve > self.limits.model_calls:
+            raise Stop("model_limit")
+        if self.session.tool_calls + tools > self.limits.tool_calls:
+            raise Stop("tool_limit")
+
+    async def invoke(self, stage, operation, *, task_id=None, tool=False):
+        final = stage == "synthesis"
+        kind = "tool" if tool else "model"
+        for attempt in (1, 2):
+            self.check(models=int(not tool), tools=int(tool), final=final)
+            timeout = min(self.remaining(final), self.limits.call_timeout)
+            if tool:
+                self.session.tool_calls += 1
+            else:
+                self.session.model_calls += 1
+            started = monotonic()
+            fields = dict(task_id=task_id, kind=kind, attempt=attempt, started=started)
+            self.event(stage, "started", **fields)
+            try:
+                async with asyncio.timeout(timeout):
+                    value = await operation()
+            except Exception as exc:
+                code = error_code(exc)
+                retry = attempt == 1 and code in {"timeout", "rate_limited", "connection"}
+                self.event(stage, "error", error=code, **fields)
+                if not retry:
+                    raise Stop(code) from None
+                self.check(models=int(not tool), tools=int(tool), final=final)
+                self.event(stage, "retry", error=code, **fields)
+                await asyncio.sleep(min(0.25, self.remaining(final)))
+                continue
+            if isinstance(value, Reply):
+                fields.update(input_tokens=value.input_tokens, output_tokens=value.output_tokens)
+            self.event(stage, "completed", **fields)
+            return value
+
+    async def chat(self, role, messages, tools=None, task_id=None) -> Reply:
+        return await self.invoke(role, lambda: self.model(role, messages, tools), task_id=task_id)
+
+    async def text(self, role, prompt) -> str:
+        answer = await self.chat(role, [{"role": "user", "content": prompt}])
+        if answer.calls or not answer.text.strip():
+            raise Stop("empty_response")
+        return answer.text.strip()

@@ -14,79 +14,88 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 
 class Search(BaseModel):
-    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     query: str = Field(min_length=1, max_length=1000)
 
 
 class Scrape(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     url: HttpUrl
 
-    @field_validator('url')
+    @field_validator("url")
     @classmethod
     def no_userinfo(cls, url):
         if url.username or url.password:
-            raise ValueError('URL credentials are not permitted')
+            raise ValueError("URL credentials are not permitted")
         return url
 
 
 TOOLS = {
-    'firecrawl_search': (Search, 'Search the web for relevant sources.'),
-    'firecrawl_scrape': (Scrape, 'Read one HTTP(S) page as Markdown.'),
+    "firecrawl_search": (Search, "Search the web for relevant sources."),
+    "firecrawl_scrape": (Scrape, "Read one HTTP(S) page as Markdown."),
 }
 SCHEMAS = [
-    {'type': 'function', 'function': {
-        'name': name, 'description': description, 'parameters': schema.model_json_schema(),
-    }} for name, (schema, description) in TOOLS.items()
+    {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": schema.model_json_schema(),
+        },
+    }
+    for name, (schema, description) in TOOLS.items()
 ]
 
 
 def request(name: str, args: dict) -> dict:
     if name not in TOOLS:
-        raise ValueError('Unsupported research tool')
+        raise ValueError("Unsupported research tool")
     schema, _ = TOOLS[name]
-    validated = schema.model_validate(args).model_dump(mode='json')
-    if name == 'firecrawl_search':
-        return {**validated, 'limit': 5}
-    return {**validated, 'formats': ['markdown']}
+    validated = schema.model_validate(args).model_dump(mode="json")
+    if name == "firecrawl_search":
+        return {**validated, "limit": 5}
+    return {**validated, "formats": ["markdown"]}
 
 
 async def fetch(session: ClientSession, name: str, payload: dict) -> str:
     result = await session.call_tool(name, payload)
     if result.isError:
-        raise RuntimeError('Firecrawl rejected the request')
+        raise RuntimeError("Firecrawl rejected the request")
     data = result.structuredContent
-    text = '\n'.join(block.text for block in result.content if block.type == 'text').strip()
+    text = "\n".join(block.text for block in result.content if block.type == "text").strip()
     if not data and text:
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
             pass  # Plain Markdown is valid scrape output.
-    if isinstance(data, dict) and (data.get('success') is False or data.get('error')):
-        raise RuntimeError('Firecrawl returned a failure')
+    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
+        raise RuntimeError("Firecrawl returned a failure")
     if result.structuredContent:
         return json.dumps(result.structuredContent, ensure_ascii=False)
     if not text:
-        raise RuntimeError('Firecrawl returned no readable content')
+        raise RuntimeError("Firecrawl returned no readable content")
     return text
 
 
 @asynccontextmanager
 async def firecrawl(api_key: str, timeout: float = 45):
-    command = shutil.which('npx')
+    command = shutil.which("npx")
     if not command:
-        raise RuntimeError('Install Node.js with npm and npx to use Firecrawl')
+        raise FileNotFoundError("Install Node.js with npm and npx to use Firecrawl")
     server = StdioServerParameters(
-        command=command, args=['-y', 'firecrawl-mcp@3.47.0'],
-        env={'FIRECRAWL_API_KEY': api_key},
+        command=command,
+        args=["-y", "firecrawl-mcp@3.47.0"],
+        env={"FIRECRAWL_API_KEY": api_key},
     )
     # Never forward arbitrary server diagnostics (which can include credentials).
-    with open(os.devnull, 'w') as sink:
+    with open(os.devnull, "w") as sink:
         async with stdio_client(server, errlog=sink) as streams:
-            async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session:
+            async with ClientSession(
+                *streams, read_timeout_seconds=timedelta(seconds=timeout)
+            ) as session:
                 async with asyncio.timeout(timeout):
                     await session.initialize()
                     available = {tool.name for tool in (await session.list_tools()).tools}
                     if not TOOLS.keys() <= available:
-                        raise RuntimeError('Required Firecrawl tools not available')
+                        raise RuntimeError("Required Firecrawl tools not available")
                 yield partial(fetch, session)
