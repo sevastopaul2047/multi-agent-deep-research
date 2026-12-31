@@ -1,0 +1,27 @@
+# Only send the files needed for the three build stages.
+**
+!pyproject.toml
+!uv.lock
+!research/
+!research/*.py
+!backend/
+!backend/*.py
+!frontend/
+!frontend/package*.json
+!frontend/tsconfig.json
+!frontend/index.html
+!frontend/*.ts
+!frontend/src/
+!frontend/src/**
+!frontend/public/
+!frontend/public/**
+!frontend/tests/
+!frontend/tests/*.ts
+!deploy/
+!deploy/mcp/
+!deploy/mcp/package*.json
+**/.env*
+**/__pycache__
+**/*.log
+**/node_modules
+**/runs

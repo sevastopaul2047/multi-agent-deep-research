@@ -47,6 +47,6 @@ uv run --offline --locked python -m research --help
 
 ## Not covered by acceptance
 
-No paid inference or real Firecrawl calls are part of verification. The [user-run live check](../README.md#first-live-check-user-run-may-incur-charges) must establish credentials, model availability, tool calling and service behavior. No guaranteed monetary limit or factual-accuracy claim follows from offline tests.
+No paid inference or real Firecrawl calls are part of verification. The [user-run live check](engine.md#first-live-check-user-run-may-incur-charges) must establish credentials, model availability, tool calling and service behavior. No guaranteed monetary limit or factual-accuracy claim follows from offline tests.
 
-Parallel execution, distributed workers, multi-user services, persistent caching, advanced tracing, cross-provider cost accounting, benchmarking, automated quality evaluation, a web API/UI and deployment are deliberately excluded. See the [extension guide](architecture.md#extension-guide) for their integration points.
+Parallel execution, distributed workers, multi-user services, persistent caching, advanced tracing, cross-provider cost accounting, benchmarking, and automated quality evaluation are deliberately excluded. The browser, API and deployment preparation are covered separately by [v2](web-v2.md). See the [extension guide](architecture.md#extension-guide) for their integration points.

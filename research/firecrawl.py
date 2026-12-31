@@ -90,12 +90,15 @@ async def fetch(session: ClientSession, name: str, payload: dict) -> str:
 
 
 def server_parameters(api_key: str):
-    command = shutil.which("npx")
+    # Production installs a locked server at image build time. Local CLI users
+    # keep the original pinned npx path, including on Windows.
+    installed = os.environ.get("FIRECRAWL_MCP_BIN")
+    command = shutil.which(installed or "npx")
     if not command:
         raise FileNotFoundError("Install Node.js with npm and npx to use Firecrawl")
     return StdioServerParameters(
         command=command,
-        args=["-y", "firecrawl-mcp@3.47.0"],
+        args=[] if installed else ["-y", "firecrawl-mcp@3.47.0"],
         env={"FIRECRAWL_API_KEY": api_key},
     )
 

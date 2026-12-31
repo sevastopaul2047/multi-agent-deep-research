@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from research.firecrawl import firecrawl
@@ -131,6 +132,10 @@ def create_app(*, env=None, local_demo=False, demo_factory=demo_providers):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'none'"
+        )
         return response
 
     @app.exception_handler(RequestValidationError)
@@ -240,4 +245,8 @@ def create_app(*, env=None, local_demo=False, demo_factory=demo_providers):
             headers={"Content-Disposition": f'attachment; filename="research-{sid}.md"'},
         )
 
+    # Mount last so static files can never shadow the protected API or health route.
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    if (dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="workspace")
     return app

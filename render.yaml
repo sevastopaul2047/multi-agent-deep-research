@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: fieldnotes-research
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ACCESS_TOKEN
+        sync: false
+      - key: WEB_SESSION_RETENTION
+        value: "12"
+      - key: WEB_ARCHIVE_DIR
+        value: /app/runs/web

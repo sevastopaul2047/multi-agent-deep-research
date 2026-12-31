@@ -1,10 +1,10 @@
 # Architecture and extension guide
 
-The application has one research lifecycle, `await research.pipeline.run_session(...)`. It does not read stdin, environment variables or files. A caller supplies the model, tool context, approval callback and optional event sink. `research.__main__` wires those ports to local defaults. Async I/O provides cancellable waits, **not concurrent researchers**.
+The application has one research lifecycle, `await research.pipeline.run_session(...)`. It does not read stdin, environment variables or files. A caller supplies the model, tool context, approval callback and optional event sink. `research.__main__` wires those ports to the CLI. `backend.app` and `backend.sessions` wire them to HTTP. Async I/O provides cancellable waits, **not concurrent researchers**.
 
 ```mermaid
 flowchart TB
-    CLI[CLI or future backend] -->|inject review and adapters| Core[Session lifecycle]
+    CLI[CLI or FastAPI] -->|inject review and adapters| Core[Session lifecycle]
     Core --> Planning[Plan, split and decision prompts]
     Core --> Executor[Sequential batch executor]
     Core --> Report[Evidence numbering and citation checks]
@@ -153,9 +153,9 @@ These are integration points, **not implemented services**.
 | OpenTelemetry or LangSmith | Translate `emit` dictionaries into spans and counters in an external sink. | Preserve the safe field set, correlate IDs and track dropped events. |
 | Cost estimates | Join observed token and tool events with versioned price tables and provider invoices. | Distinguish missing usage, estimates and actual charges. Calls are not monetary guarantees. |
 | Quality evaluation and benchmarks | Replay approved fixtures against alternate `model` callables and score `Session.tasks` and reports separately. | Assess claim support independently of syntactic URL and citation checks. |
-| FastAPI, graphical or generative UI | Implement approval via a pending request bound to the session; consume events and serve archived results. | Authenticate reviewers, enforce review timeouts and never expose keys to browsers. |
-| Deployment | Package the CLI or a future service with a trusted MCP runtime and managed secrets. | Provide per-run storage, access control, cleanup, retention and a live smoke test before release. |
+| Generative UI | Build optional views from validated session structures, not model-generated executable markup. | Keep safe rendering and approval boundaries. |
+| Multi-instance hosting | Replace process-local session state and admission control before scaling the packaged service. | Keep global limits, coordinated cancellation and authenticated ownership. |
 
 ## Web integration boundary (v2)
 
-See the [web specification](web-v2.md). FastAPI supplies an async approval future, server-validated limits, a session sink and either live or explicitly simulated adapters to the same `run_session` call. The registry, not the engine, owns HTTP access control, cancellation and retention. React polls that registry. Production will use one Uvicorn process serving both the API and compiled static files; increasing the worker count requires shared state and admission control first.
+See the [web specification](web-v2.md). FastAPI supplies an async approval future, server-validated limits, a session sink and either live or explicitly simulated adapters to the same `run_session` call. The registry, not the engine, owns HTTP access control, cancellation and retention. React polls that registry. The production image uses one Uvicorn process serving both the API and compiled static files; increasing the worker count requires shared state and admission control first.
