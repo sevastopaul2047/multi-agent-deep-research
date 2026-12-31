@@ -38,3 +38,21 @@ Cancel while waiting for approval or awaiting I/O; reject duplicate work and mal
 
 ## Execution rules
 Run regressions and push each tested milestone. No paid inference, live Firecrawl requests, account changes or deployment. Keep the single-worker safety guarantees over optional concurrency.
+
+## HTTP contract
+
+Run `uv run --offline --locked python -m backend --demo` after `uv sync --locked`, or configure `APP_ACCESS_TOKEN` and run `uv run --locked python -m backend` for normal access. All `/api` research requests require `Authorization: Bearer <application token>`. Only the explicitly local simulation launcher enables `POST /api/local-demo`, a same-origin, loopback-only handshake using `X-Local-Demo: 1` that returns its random per-process demo credential, never the configured application token. This launcher cannot use live adapters. The public `GET /health` only reports readiness and whether that launcher is in use.
+
+| Method and path | Contract |
+| --- | --- |
+| `GET /api/config` | Default and maximum limits, curated sample questions and whether live adapters are configured. |
+| `POST /api/sessions` | JSON `{ "topic": "…", "mode": "demo" }` or explicit `live`, optionally with `limits`. Returns 202 and a snapshot. No implicit simulation. |
+| `GET /api/sessions` | Retained in-process sessions, newest first. |
+| `GET /api/sessions/{id}` | Current state, draft, questions, counters, limits, elapsed time and safe reason. |
+| `GET /api/sessions/{id}/events?after=0` | Ordered event slice and next cursor. `after` counts already received events. |
+| `POST /api/sessions/{id}/plan` | `{ "action": "edit", "plan": "…" }` saves a pending replacement. `approve` accepts the current plan or an accompanying edit. `reject` ends the session. |
+| `POST /api/sessions/{id}/cancel` | Cancel the active task, release its review future and await provider cleanup. Safe to repeat. |
+| `GET /api/sessions/{id}/report` | JSON with `markdown` for completed or partially completed sessions only. |
+| `GET /api/sessions/{id}/download` | The same Markdown as a UTF-8 attachment. |
+
+IDs are 32 lowercase hex characters. Clients should handle 401 (application access), 404 (missing/expired), 409 (state conflict), 413/422 (invalid request), 429 (start limit) and 503 (unconfigured providers or archive). Requests have a 16 KiB body limit. Only submit complete limit objects based on `/api/config`. The single-loop registry admits one active job and at most ten valid starts per minute. The engine still enforces each dispatch. Terminal archives are pruned oldest first within the dedicated server directory; only marked web directories are eligible. Restarting loses in-memory sessions and review futures, even with a persistent filesystem.

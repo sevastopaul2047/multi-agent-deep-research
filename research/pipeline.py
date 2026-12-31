@@ -24,6 +24,7 @@ from .planning import (
     new_questions,
     plan_prompt,
     split_prompt,
+    valid_edit,
 )
 from .report import cited_report, synthesis_prompt
 from .runtime import Limits, Runtime, Stop, error_code
@@ -49,6 +50,8 @@ async def prepare(rt: Runtime, approve: Approve):
         return []
     if not isinstance(approved, str) or not approved.strip():
         raise Stop("empty_plan")
+    if approved.strip() != plan and not valid_edit(approved, rt.limits):
+        raise Stop("invalid_edit")
     session.plan = approved.strip()
     rt.event("approval", "approved" if session.plan == plan else "edited")
     prompt = split_prompt(session.topic, session.plan, count, rt.budget())

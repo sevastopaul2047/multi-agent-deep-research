@@ -4,7 +4,7 @@ import json
 import re
 
 from .contracts import Decision, Session, question_key
-from .runtime import Budget
+from .runtime import Budget, Limits
 
 WEB_ONLY = (
     "Use only public web search and reading public HTTP(S) pages with Firecrawl. "
@@ -43,21 +43,34 @@ Name the specific evidence and source type to look for. Prioritize a single prim
 when constrained. No introduction, headings, quotas, schedules, external actions or conclusions."""
 
 
-def bounded_plan(draft: str, topic: str, budget: Budget, count: int) -> str:
-    """Use a simple web-only alternative instead of spending a call repairing a bad plan."""
-    questions, calls = plan_size(budget, count)
-    if not calls:
-        return "Insufficient budget for a web search and answer. Reject and increase the limits."
-    lines = [line.strip(" -*•\t") for line in draft.splitlines() if line.strip()]
-    unsupported = re.search(
+def unsupported(draft: str):
+    return re.search(
         r"\b(interview\w*|survey\w*|contact\w*|outreach|e-?mail\w*|phone|call|FOIA|"
         r"fieldwork|download\w*|timeline|weeks?|months?|days?|hours?|conduct|execute|"
         r"request\w*|infographic\w*|private|subscription|scraping scripts?)\b|\b\d+\s*(?:cities|papers|reports|sources|pages)",
         draft,
         re.I,
     )
+
+
+def valid_edit(text: str, limits: Limits) -> bool:
+    calls = min(limits.tool_calls, limits.initial_tasks * (limits.agent_steps - 1))
+    return (
+        bool(text.strip())
+        and len(text) <= 600
+        and len(text.split()) <= min(90, 18 + 8 * calls)
+        and not unsupported(text)
+    )
+
+
+def bounded_plan(draft: str, topic: str, budget: Budget, count: int) -> str:
+    """Use a simple web-only alternative instead of spending a call repairing a bad plan."""
+    questions, calls = plan_size(budget, count)
+    if not calls:
+        return "Insufficient budget for a web search and answer. Reject and increase the limits."
+    lines = [line.strip(" -*•\t") for line in draft.splitlines() if line.strip()]
     if (
-        not unsupported
+        not unsupported(draft)
         and 0 < len(lines) <= min(3, questions)
         and len(draft.split()) <= min(90, 18 + 8 * calls)
         and len(draft) <= 600

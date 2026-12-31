@@ -158,4 +158,4 @@ These are integration points, **not implemented services**.
 
 ## Web integration boundary (v2)
 
-See the [web specification](web-v2.md). FastAPI will supply an async approval future, server-validated limits, a session sink and either live or explicitly simulated adapters to the same `run_session` call. The registry, not the engine, owns HTTP access control, cancellation and retention. React polls that registry. Production will use one Uvicorn process serving both the API and compiled static files; increasing the worker count requires shared state and admission control first.
+See the [web specification](web-v2.md). FastAPI supplies an async approval future, server-validated limits, a session sink and either live or explicitly simulated adapters to the same `run_session` call. The registry, not the engine, owns HTTP access control, cancellation and retention. React polls that registry. Production will use one Uvicorn process serving both the API and compiled static files; increasing the worker count requires shared state and admission control first.
